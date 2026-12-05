@@ -376,6 +376,7 @@ final class NeoAetherBackend: NSObject {
     seekCompletion = completion; stalledSince = 0; ended = false
     let token = epoch
     seekTask = Task { [weak self, engine] in
+      guard !Task.isCancelled else { return }
       await engine.seek(to:target)
       guard let self, !Task.isCancelled, !self.closed, self.epoch == token, self.benchmarkSeekSerial == benchmarkSerial else { return }
       self.onGOPBenchmarkEvent?(["event":"engineCompletion","serial":benchmarkSerial,"host":CACurrentMediaTime(),"target":target])
