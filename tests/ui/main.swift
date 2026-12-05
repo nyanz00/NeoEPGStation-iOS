@@ -265,4 +265,10 @@ Task.detached {
     print("Native API request, response and authentication-error tests passed")
   } catch { fatalError("Native API fixture failed: \(error)") }
 }
-expect(completion.wait(timeout: .now() + 30) == .success, "API tests timed out")
+// Recording detail retrieval runs on MainActor, so the command-line test
+// must keep processing main-queue work while it waits for the API fixture.
+let deadline = DispatchTime.now() + 30
+while completion.wait(timeout: .now()) == .timedOut {
+  expect(DispatchTime.now() < deadline, "API tests timed out")
+  RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+}
