@@ -532,12 +532,12 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   self.nowPlaying.seekAction = ^BOOL(double seconds) {
     if (!remoteSelf || remoteSelf.closing || remoteSelf.reloading || remoteSelf.reloadTimedOut || !remoteSelf.transportSeekable || !isfinite(seconds)) { return NO; }
     double bounded = fmin(fmax(0, seconds), [remoteSelf mediaLength] / 1000.0);
-    [remoteSelf seekBy:(int64_t)(bounded*1000)-[remoteSelf mediaTime] completion:^{}]; return YES;
+    [remoteSelf seekToTime:(int64_t)(bounded*1000) completion:^{}]; return YES;
   };
   self.nowPlaying.skipAction = ^BOOL(double seconds) {
     if (!remoteSelf || remoteSelf.closing || remoteSelf.reloading || remoteSelf.reloadTimedOut || !remoteSelf.transportSeekable || !isfinite(seconds)) { return NO; }
     double bounded = fmin(fmax(-[remoteSelf mediaLength] / 1000.0, seconds), [remoteSelf mediaLength] / 1000.0);
-    [remoteSelf seekBy:(int64_t)(bounded*1000) completion:^{}]; return YES;
+    [remoteSelf jumpBy:(int64_t)(bounded*1000) completion:^{}]; return YES;
   };
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(interrupted:)
     name:AVAudioSessionInterruptionNotification object:audio];
@@ -589,7 +589,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   self.commentPiP.playAction = ^{ [weakSelf setPlaybackIntent:YES]; };
   self.commentPiP.pauseAction = ^{ [weakSelf setPlaybackIntent:NO]; };
   self.commentPiP.seekAction = ^(double seconds, void (^completion)(void)) {
-    [weakSelf seekBy:(int64_t)(seconds * 1000) completion:completion];
+    [weakSelf jumpBy:(int64_t)(seconds * 1000) completion:completion];
   };
   self.commentPiP.onChange = ^{ [weakSelf updatePiPState]; };
   [self.commentPiP updateAutomaticPlayback];
@@ -1077,10 +1077,10 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   }
   else if ([action isEqualToString:@"rotate"]) { [self setOrientation:self.landscape ? @"portrait" : @"landscape"]; }
   else if ([action hasPrefix:@"orientation:"]) { [self setOrientation:[action substringFromIndex:12]]; }
-  else if ([action hasPrefix:@"jump:"]) { [self seekBy:[action substringFromIndex:5].longLongValue * 1000 completion:^{}]; }
+  else if ([action hasPrefix:@"jump:"]) { [self jumpBy:[action substringFromIndex:5].longLongValue * 1000 completion:^{}]; }
   else if ([action hasPrefix:@"seekto:"]) {
     int64_t target = (int64_t)([action substringFromIndex:7].doubleValue * 1000);
-    [self seekBy:target - [self mediaTime] completion:^{}];
+    [self seekToTime:target completion:^{}];
   } else if ([action hasPrefix:@"rate:"]) {
     self.playbackRate = [action substringFromIndex:5].floatValue; self.player.rate = self.playbackRate;
     [self.aether setPlaybackRate:self.playbackRate];
@@ -1910,7 +1910,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (void)cancelScrubbing { self.scrubbing = NO; [self.chrome finishSeekPreview]; [self showControls]; }
 - (void)endScrubbing {
   [NeoVLCFrameTap clearARIBView:self.movieView];
-  if (self.transportSeekable) { [self seekBy:(int64_t)(self.timeline.value * [self mediaLength]) - [self mediaTime] completion:^{}]; }
+  if (self.transportSeekable) { [self seekToTime:(int64_t)(self.timeline.value * [self mediaLength]) completion:^{}]; }
   else { [self.chrome finishSeekPreview]; }
   self.scrubbing = NO; [self showControls];
 }
@@ -2561,7 +2561,20 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     checks[@"commentWorker"] = @(self.comments.enabled && self.comments.ready);
     checks[@"historyConnected"] = @(self.history != nil);
     [self setPlaybackIntent:NO];
-    [self seekBy:40000-[self mediaTime] completion:^{
+    int64_t initial = 10000;
+    [self performPlayerAction:@"seekto:10"];
+    BOOL initialWasPending = self.seeking && self.seekTargetTime == initial;
+    [self performPlayerAction:@"jump:30"];
+    int64_t firstForward = self.seekTargetTime;
+    BOOL forwardWasPending = self.seeking && firstForward == initial + 30000;
+    [self performPlayerAction:@"jump:30"];
+    checks[@"pendingForwardJumpsAccumulate"] = @(initialWasPending && forwardWasPending && self.seeking && self.seekTargetTime == firstForward + 30000);
+    [self performPlayerAction:@"jump:-30"];
+    int64_t firstBackward = self.seekTargetTime;
+    BOOL backwardWasPending = self.seeking && firstBackward == firstForward;
+    [self performPlayerAction:@"jump:-30"];
+    checks[@"pendingBackwardJumpsAccumulate"] = @(backwardWasPending && self.seeking && self.seekTargetTime == initial);
+    [self seekToTime:40000 completion:^{
       checks[@"pausedTarget40"] = @(!owner.transportPlaying && llabs([owner mediaTime]-40000)<500);
       checks[@"picture40"] = @([owner.aether saveProbePicture:@"connected-40.png"]);
       [owner waitAetherPhase:1 began:CACurrentMediaTime() checks:checks completion:completion];
@@ -3849,12 +3862,21 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self.aether loadURL:url startMilliseconds:0 playing:YES]; [self.gopRun start];
 }
 - (void)pause { [self setPlaybackIntent:NO]; }
+- (void)jumpBy:(int64_t)offset completion:(dispatch_block_t)completion {
+  // A relative jump builds on the last requested position while it is loading.
+  int64_t base = self.seeking ? self.seekTargetTime : [self mediaTime];
+  if (self.videoResuming && self.videoResumeDeferredTime) { base = self.videoResumeDeferredTime.longLongValue; }
+  [self seekToTime:base + offset completion:completion];
+}
 - (void)seekBy:(int64_t)offset completion:(dispatch_block_t)completion {
+  [self seekToTime:[self mediaTime] + offset completion:completion];
+}
+- (void)seekToTime:(int64_t)requestedTarget completion:(dispatch_block_t)completion {
   if ([self isLive]) { completion(); return; }
   if (self.aether) {
     if (self.closing || self.reloading || !self.aether.seekable) { completion(); return; }
+    int64_t from = [self mediaTime], target = MAX(0,MIN([self mediaLength],requestedTarget));
     [self sampleHistory]; [self.history flush]; [self completeSeek:self.seekGeneration failed:NO];
-    int64_t from = [self mediaTime], target = MAX(0,MIN([self mediaLength],from+offset));
     self.playbackEnded = NO; self.seeking = YES; self.seekCompletion = completion;
     NSInteger generation = ++self.seekGeneration; self.seekStartedAt = CACurrentMediaTime(); self.seekTargetTime = target;
     [NeoPlaybackDiagnostics beginSeek:generation];
@@ -3870,12 +3892,11 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     return;
   }
   if ((self.networkFlow.holding || self.networkFlow.verifying) && !self.flowResyncing) {
-    int64_t target = [self mediaTime]+offset;
-    [self resetNetworkFlow]; offset = target-[self mediaTime];
+    [self resetNetworkFlow];
   }
   if (self.videoResuming && !self.videoResumePriming) {
     dispatch_block_t superseded = self.videoResumeDeferredCompletion;
-    self.videoResumeDeferredTime = @(MAX(0, [self mediaTime]+offset)); self.videoResumeDeferredCompletion = completion;
+    self.videoResumeDeferredTime = @(MAX(0, requestedTarget)); self.videoResumeDeferredCompletion = completion;
     if (superseded) { superseded(); } return;
   }
   if (self.closing || !self.transportSeekable) { completion(); return; }
@@ -3883,7 +3904,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self sampleHistory]; [self.history flush];
   [self completeSeek:self.seekGeneration failed:NO];
   int64_t length = [self mediaLength];
-  int64_t target = MAX(0, [self mediaTime] + offset);
+  int64_t target = MAX(0, requestedTarget);
   if (length > 0) { target = MIN(length, target); }
   if (!self.videoResumePriming) { self.backgroundPositionValid = NO; }
   self.inputClockGuardUntil = 0; // An explicit seek can legitimately jump far ahead.
