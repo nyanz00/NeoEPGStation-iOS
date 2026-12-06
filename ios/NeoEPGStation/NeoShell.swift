@@ -48,6 +48,12 @@ final class NeoDeferredScrollUpdate {
   deinit { wait?.cancel() }
 }
 
+/// A horizontally scrolling view that still lets the shell's drawer swipe
+/// start in some cases (the program guide's left edge).
+@MainActor protocol NeoShellSwipePassing: UIScrollView {
+  func acceptsShellSwipe(at point: CGPoint) -> Bool
+}
+
 struct NeoDestination {
   let id: String; let title: String; let icon: String
   var count: Int? = nil
@@ -580,7 +586,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     shortcuts = storage.shortcuts
     view.addSubview(content); view.addSubview(bottom); view.addSubview(dim); view.addSubview(sidebar)
     sidebar.backgroundColor = NeoStyle.paper; bottom.backgroundColor = NeoStyle.paper
-    sidebar.onSelect = { [weak self] in self?.selectDestination($0) }
+    sidebar.onSelect = { [weak self] in self?.selectDestination($0, fromSidebar: true) }
     let notifications = NotificationCenter.default
     notifications.addObserver(self, selector: #selector(reservationAccountChanged(_:)), name: .neoAccountChanged, object: nil)
     notifications.addObserver(self, selector: #selector(reservationDataChanged(_:)), name: .neoReservationsChanged, object: nil)
@@ -719,6 +725,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
       else if id == "rule" { page = NeoRulesPage(shell: self) }
       else if id == "settings" { page = NeoSettingsPage(shell: self) }
       else if id == "history" { page = NeoHistoryPage(shell: self) }
+      else if id == "guide" { page = NeoGuidePage(shell: self) }
       else { page = NeoPlaceholderPage(id: id, shell: self) }
       nav = UINavigationController(rootViewController: page); nav.setNavigationBarHidden(true, animated: false)
       nav.delegate = self
@@ -831,8 +838,11 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
   }
   // A navigation button returns to the retained list first. Only a second tap
   // on that list resets pagination; programmatic route changes keep the stack.
-  private func selectDestination(_ destination: String) {
+  private func selectDestination(_ destination: String, fromSidebar: Bool = false) {
     guard api != nil, popInteraction == nil, !routeBackRunning, active?.transitionCoordinator == nil else { return }
+    // Guide: the side menu and a second tap on the shown guide open the
+    // initial (current time) position; switching tabs keeps the last one.
+    let guideShown = destination == "guide" && route == "guide" && controllers["guide"]?.topViewController is NeoGuidePage
     let reserveTab = NeoProgramReserveKind.allCases.first { $0.sidebarDestination == destination }
     let id = reserveTab == nil ? destination : "reserves"
     let searchOrigin = id == "search" && id != route && controllers[route] != nil ? route : nil
@@ -850,10 +860,29 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
       }
     }
     showRoute(id, reservationKind: reserveTab ?? .normal)
+    if id == "guide", fromSidebar || guideShown, let guide = controllers[id]?.viewControllers.first as? NeoGuidePage {
+      guide.showInitialPosition()
+    }
     if id == "search" {
       if let searchOrigin { searchReturnRoute = searchOrigin }
       (controllers[id]?.viewControllers.first as? NeoProgramSearchPage)?.resetForNavigation()
     }
+  }
+
+  /// Web /guide?channelId=…&time=…: the station's 8-day guide.
+  func openGuide(channelID: Int, startAt: Double? = nil) {
+    guard api != nil, popInteraction == nil, !routeBackRunning else { return }
+    historyReturnSnapshot = nil; historyReturnRevision = nil
+    showRoute("guide")
+    guard route == "guide", let nav = controllers["guide"], let guide = nav.viewControllers.first as? NeoGuidePage else { return }
+    nav.popToRootViewController(animated: false)
+    guide.showStation(channelID, startAt: startAt)
+  }
+
+  /// Whether a rightward content swipe would open the drawer right now.
+  var menuSwipeAvailable: Bool {
+    api != nil && !menuOpen && presentedViewController == nil && popInteraction == nil && pendingBack == nil
+      && !routeBackRunning && active?.transitionCoordinator == nil && !(tablet && tabletExpanded)
   }
 
   func returnAfterRuleSave(from page: NeoProgramSearchPage) -> Bool {
@@ -1350,7 +1379,9 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     while let current = candidate, current !== view {
       if current is UISlider || current is UISwitch || current is UITextField || current is UITextView { return false }
       if let scroll = current as? UIScrollView {
-        if scroll.contentSize.width > scroll.bounds.width + 1 { return false }
+        if scroll.contentSize.width > scroll.bounds.width + 1 {
+          guard let passing = scroll as? NeoShellSwipePassing, passing.acceptsShellSwipe(at: touch.location(in: scroll)) else { return false }
+        }
         if swipeScroll == nil { swipeScroll = scroll }
       }
       candidate = current.superview

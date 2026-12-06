@@ -33,6 +33,10 @@
     BCAC0000000000000000002A = {isa = PBXBuildFile; fileRef = ACAC0000000000000000002A; };
     BCAC0000000000000000002B = {isa = PBXBuildFile; fileRef = ACAC0000000000000000002B; };
     BCAC0000000000000000002C = {isa = PBXBuildFile; fileRef = ACAC0000000000000000002C; };
+    BCAC0000000000000000002D = {isa = PBXBuildFile; fileRef = ACAC0000000000000000002D; };
+    BCAC0000000000000000002E = {isa = PBXBuildFile; fileRef = ACAC0000000000000000002E; };
+    BCAC0000000000000000002F = {isa = PBXBuildFile; fileRef = ACAC0000000000000000002F; };
+    BCAC00000000000000000030 = {isa = PBXBuildFile; fileRef = ACAC00000000000000000030; };
     BCAC00000000000000000018 = {isa = PBXBuildFile; fileRef = ACAC00000000000000000018; };
     BCAC00000000000000000019 = {isa = PBXBuildFile; fileRef = ACAC00000000000000000019; };
     BCAC00000000000000000012 = {isa = PBXBuildFile; fileRef = ACAC00000000000000000012; };
@@ -144,6 +148,10 @@
     ACAC0000000000000000002A = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoManualReservationPage.swift; sourceTree = "<group>"; };
     ACAC0000000000000000002B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoReservationCard.swift; sourceTree = "<group>"; };
     ACAC0000000000000000002C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoReservationsPage.swift; sourceTree = "<group>"; };
+    ACAC0000000000000000002D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoGuideModels.swift; sourceTree = "<group>"; };
+    ACAC0000000000000000002E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoGuideViews.swift; sourceTree = "<group>"; };
+    ACAC0000000000000000002F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoGuidePage.swift; sourceTree = "<group>"; };
+    ACAC00000000000000000030 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoProgramDialogPresenter.swift; sourceTree = "<group>"; };
     ACAC00000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoProgramDetailDialog.swift; sourceTree = "<group>"; };
     ACAC00000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoProgramSearchSmoke.swift; sourceTree = "<group>"; };
     ACAC00000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeoEPGStation/NeoBulkRecordingDialog.swift; sourceTree = "<group>"; };
@@ -290,6 +298,10 @@
         ACAC0000000000000000002A,
         ACAC0000000000000000002B,
         ACAC0000000000000000002C,
+        ACAC0000000000000000002D,
+        ACAC0000000000000000002E,
+        ACAC0000000000000000002F,
+        ACAC00000000000000000030,
         ACAC00000000000000000018,
         ACAC00000000000000000019,
         ACAC0000000000000000000D,
@@ -585,6 +597,10 @@
         BCAC0000000000000000002A,
         BCAC0000000000000000002B,
         BCAC0000000000000000002C,
+        BCAC0000000000000000002D,
+        BCAC0000000000000000002E,
+        BCAC0000000000000000002F,
+        BCAC00000000000000000030,
         BCAC00000000000000000018,
         BCAC00000000000000000019,
         BCAC0000000000000000000D,

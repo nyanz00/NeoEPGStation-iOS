@@ -536,6 +536,16 @@ enum NeoIcon {
       path.addLine(to: CGPoint(x: 20, y: 13))
       path.addLine(to: CGPoint(x: 20, y: 11))
       path.close()
+    case "BookmarkOutlined":
+      path.move(to: CGPoint(x: 17, y: 3))
+      path.addLine(to: CGPoint(x: 7, y: 3))
+      path.addCurve(to: CGPoint(x: 5, y: 5), controlPoint1: CGPoint(x: 5.9, y: 3), controlPoint2: CGPoint(x: 5, y: 3.9))
+      path.addLine(to: CGPoint(x: 5, y: 21))
+      path.addLine(to: CGPoint(x: 12, y: 18))
+      path.addLine(to: CGPoint(x: 19, y: 21))
+      path.addLine(to: CGPoint(x: 19, y: 5))
+      path.addCurve(to: CGPoint(x: 17, y: 3), controlPoint1: CGPoint(x: 19, y: 3.9), controlPoint2: CGPoint(x: 18.1, y: 3))
+      path.close()
     case "Close":
       path.move(to: CGPoint(x: 19, y: 6.41))
       path.addLine(to: CGPoint(x: 17.59, y: 5))

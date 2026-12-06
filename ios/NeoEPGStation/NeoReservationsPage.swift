@@ -497,6 +497,8 @@ final class NeoReservationsPage: NeoPage, UITableViewDataSource, UITableViewDele
     dialog.configureExistingReservation(detailsTitle: item.ruleId == nil ? "詳細" : "編集",
       showsSearch: item.ruleId != nil, onDetails: { [weak self] in self?.openEditor(item) },
       actionTitle: action == nil ? nil : label, onAction: action)
+    // ReserveProgramDialog: the broadcast time opens that station's guide.
+    dialog.onTimeTap = { [weak self] in self?.shell?.openGuide(channelID: item.channelId, startAt: item.startAt) }
     present(dialog, animated: !UIAccessibility.isReduceMotionEnabled)
   }
 

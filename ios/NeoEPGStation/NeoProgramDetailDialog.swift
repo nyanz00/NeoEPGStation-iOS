@@ -28,6 +28,16 @@ final class NeoProgramDetailDialog: UIViewController, UIGestureRecognizerDelegat
   private var existingAction: (() -> Void)?
   private var reservationBusy = false
   private var showsRelatedSearch = true
+  /// ReserveProgramDialog: tapping the broadcast time opens the guide.
+  var onTimeTap: (() -> Void)? {
+    didSet {
+      broadcastView.onTimeTap = onTimeTap == nil ? nil : { [weak self] in
+        guard let self, !self.closeRequested, !self.reservationBusy, let action = self.onTimeTap else { return }
+        self.closeRequested = true
+        self.dismiss(animated: true, completion: action)
+      }
+    }
+  }
   private lazy var searchButton: UIButton = {
     let button = NeoStyle.button("検索", action: { [weak self] in self?.searchRelated() })
     button.setImage(NeoIcon.image("SearchOutlined"), for: .normal)
@@ -658,6 +668,8 @@ private final class NeoProgramBroadcastView: UIView {
   private var detailRows: [(UIImageView, UILabel, UILabel)] = []
   private(set) var expanded: Bool
   var onToggle: (() -> Void)?
+  private let timeTarget = UIControl()
+  var onTimeTap: (() -> Void)? { didSet { timeTarget.isHidden = onTimeTap == nil } }
 
   init(data: NeoProgramDetailData) {
     self.data = data
@@ -696,6 +708,12 @@ private final class NeoProgramBroadcastView: UIView {
     separator.backgroundColor = NeoStyle.border
     separator.accessibilityIdentifier = "program-detail-broadcast-separator"
     addSubview(logo); addSubview(station); addSubview(timeIcon); addSubview(date); addSubview(duration); addSubview(toggle); addSubview(separator)
+    timeTarget.isHidden = true
+    timeTarget.accessibilityLabel = "この番組の時刻とチャンネルを番組表で表示"
+    timeTarget.accessibilityTraits = .button
+    timeTarget.accessibilityIdentifier = "program-detail-time-guide"
+    timeTarget.addAction(UIAction { [weak self] _ in self?.onTimeTap?() }, for: .touchUpInside)
+    addSubview(timeTarget)
     updateTimeLabels(compact: true)
     makeDetailRows()
   }
@@ -734,6 +752,7 @@ private final class NeoProgramBroadcastView: UIView {
     let dateWidth = min(ceil(date.intrinsicContentSize.width), max(0, toggleX - dateX - durationWidth - gap))
     date.frame = CGRect(x: dateX, y: timeY, width: dateWidth, height: 20)
     duration.frame = CGRect(x: date.frame.maxX + gap, y: timeY, width: durationWidth, height: 20)
+    timeTarget.frame = timeIcon.frame.union(duration.frame).insetBy(dx: -4, dy: -6)
 
     let detailsTop = collapsedHeight(for: width)
     toggle.frame = CGRect(x: toggleX, y: (detailsTop - 36) / 2, width: 36, height: 36)

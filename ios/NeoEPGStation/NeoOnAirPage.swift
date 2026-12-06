@@ -369,15 +369,9 @@ final class NeoOnAirPage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     present(dialog,animated:true)
   }
   private func watch(_ schedule: NeoLiveSchedule) {
-    guard let shell, let api = shell.api else { return }
-    guard let config = shell.serverConfig else { alert("配信設定を取得できませんでした。更新して再試行してください。"); return }
-    let options = NeoLiveOption.available(config)
-    let dialog = NeoLiveStreamDialog(title:schedule.channel.name,options:options)
-    dialog.onWatch = { [weak self, weak shell] selected in
-      guard let self else { return }
-      shell?.playLive(schedule,option:selected,options:options,schedules:self.schedules,api:api)
+    presentLiveStream(schedule, schedules: schedules) { [weak self] in
+      self?.shell?.openGuide(channelID: schedule.channel.id)
     }
-    present(dialog,animated:true)
   }
 #if targetEnvironment(simulator)
   func smokeAutomaticRefresh() async -> [String: Bool] {
@@ -597,6 +591,13 @@ class NeoLiveDialog: UIViewController {
     button.heightAnchor.constraint(equalToConstant:42).isActive = true; button.widthAnchor.constraint(greaterThanOrEqualToConstant:74).isActive = true; actions.addArrangedSubview(button)
     return button
   }
+  /// A text button at the start of the actions (MUI mr: 'auto').
+  @discardableResult func addLeadingAction(_ title: String, action: @escaping () -> Void) -> UIButton {
+    loadViewIfNeeded(); let button = NeoStyle.button(title,action:action)
+    button.heightAnchor.constraint(equalToConstant:42).isActive = true; button.widthAnchor.constraint(greaterThanOrEqualToConstant:64).isActive = true
+    actions.insertArrangedSubview(button, at: 0)
+    return button
+  }
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews(); backdrop.frame = view.bounds
     let width = min(maximumWidth,max(0,view.bounds.width-2*screenHorizontalInset))
@@ -616,12 +617,26 @@ class NeoLiveDialog: UIViewController {
   }
 }
 
+extension NeoPage {
+  /// OnAirSelectStreamDialog. onGuide adds the Web "番組表" button.
+  func presentLiveStream(_ schedule: NeoLiveSchedule, schedules: [NeoLiveSchedule], onGuide: (() -> Void)? = nil) {
+    guard let shell, let api = shell.api else { return }
+    guard let config = shell.serverConfig else { alert("配信設定を取得できませんでした。更新して再試行してください。"); return }
+    let options = NeoLiveOption.available(config)
+    let dialog = NeoLiveStreamDialog(title:schedule.channel.name,options:options,onGuide:onGuide)
+    dialog.onWatch = { [weak shell] selected in
+      shell?.playLive(schedule,option:selected,options:options,schedules:schedules,api:api)
+    }
+    present(dialog,animated:true)
+  }
+}
+
 private final class NeoLiveStreamDialog: NeoLiveDialog {
   private let options: [NeoLiveOption]
   private var selected: NeoLiveOption?
   private var stream: NeoDropdownButton!, quality: NeoDropdownButton!
   var onWatch: ((NeoLiveOption) -> Void)?
-  init(title: String, options: [NeoLiveOption]) {
+  init(title: String, options: [NeoLiveOption], onGuide: (() -> Void)? = nil) {
     self.options = options
     let type = NeoViewingPreferences.lowLatency && options.contains { $0.type == "m2tsll" } ? "m2tsll" : options.first?.type ?? "m2ts"
     let available = options.filter { $0.type == type }
@@ -632,6 +647,12 @@ private final class NeoLiveStreamDialog: NeoLiveDialog {
     let fields = UIStackView(); fields.spacing = 14; fields.distribution = .fillEqually
     stream = addChoice("ストリーム",container:fields); quality = addChoice("画質",container:fields); addView(fields)
     if options.isEmpty { addText("利用できる視聴設定がありません。") }
+    if let onGuide {
+      addLeadingAction("番組表") { [weak self] in
+        guard let self else { return }
+        (presentingViewController ?? self).dismiss(animated: true, completion: onGuide)
+      }
+    }
     addAction("キャンセル") { [weak self] in self?.cancel() }
     addAction("視聴",filled:true,enabled:!options.isEmpty) { [weak self] in
       guard let self, let value = self.selected else { return }

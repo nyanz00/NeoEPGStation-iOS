@@ -31,7 +31,7 @@ final class NeoProgramSearchPage: NeoPage, UITableViewDataSource, UITableViewDel
   private var form = NeoProgramSearchForm(), autoSearch: Bool, focusOnArrival: Bool
   private var context: Context?
   private weak var apiForContext: NeoAPI?
-  private var task: Task<Void, Never>?, namesTask: Task<Void, Never>?
+  private var task: Task<Void, Never>?
   private var queryGeneration = 0, stage: Stage = .loadingSetup
   private var channelsByID: [Int: NeoLiveChannel] = [:], availableTypes: [String] = []
   private var ready = false, appearing = false, appeared = false, headerMeasurementPending = false
@@ -40,8 +40,12 @@ final class NeoProgramSearchPage: NeoPage, UITableViewDataSource, UITableViewDel
   private var submitted: NeoProgramSearchOption?
   private var programs: [NeoScheduledProgram] = [], reservations: [Int: NeoProgramReserveStatus] = [:]
   private var shouldScrollToResults = false
-  private var viewerNames: [Int: String]?
-  private weak var detail: NeoProgramDetailDialog?
+  private lazy var programDialog: NeoProgramDialogPresenter = {
+    let value = NeoProgramDialogPresenter(page: self)
+    value.encodeModes = { [weak self] in (self?.configuration ?? self?.shell?.serverConfig)?.encode ?? [] }
+    value.beforeRelatedSearch = { [weak self] in self?.refreshOnReturn = true }
+    return value
+  }()
   private var isTimeRule: Bool { loadedRule?.isTimeSpecification == true }
   private var ruleActionTitle: String { ruleID == nil ? "ルール作成" : "ルール設定" }
   private lazy var footerRule = NeoProgramRuleButton.make(ruleActionTitle, filled: true, identifier: "programSearch.rule.bottom") { [weak self] in
@@ -134,7 +138,7 @@ final class NeoProgramSearchPage: NeoPage, UITableViewDataSource, UITableViewDel
     formView?.layoutDropdown(in: list, keepStationVisible: resized)
     refreshFloatingRule()
   }
-  deinit { task?.cancel(); namesTask?.cancel(); editorTask?.cancel() }
+  deinit { task?.cancel(); editorTask?.cancel() }
 
   func resetForNavigation() {
     autoSearch = false
@@ -161,7 +165,7 @@ final class NeoProgramSearchPage: NeoPage, UITableViewDataSource, UITableViewDel
       let hadContext = context != nil
       cancelWork(); context = current; apiForContext = api
       cancelRuleEditor()
-      detail?.dismiss(animated: false); detail = nil; viewerNames = nil
+      programDialog.reset()
       ready = false; refreshPreferences = false; refreshOnReturn = false; channelsByID = [:]; availableTypes = []
       channelRoster = []; configuration = nil; loadedRule = nil; timeReservationCount = 0
       timeRuleSummary?.removeFromSuperview(); timeRuleSummary = nil; actions = []
@@ -196,7 +200,7 @@ final class NeoProgramSearchPage: NeoPage, UITableViewDataSource, UITableViewDel
     loadSetup()
   }
 
-  private func cancelWork() { queryGeneration += 1; task?.cancel(); task = nil; namesTask?.cancel(); namesTask = nil }
+  private func cancelWork() { queryGeneration += 1; task?.cancel(); task = nil; programDialog.cancelLookup() }
   private func accepts(_ api: NeoAPI, _ context: Context, _ generation: Int) -> Bool {
     !Task.isCancelled && shell?.api === api && self.context == context && queryGeneration == generation
       && api.identityRevision == context.revision && api.viewer == context.viewer
@@ -640,115 +644,9 @@ final class NeoProgramSearchPage: NeoPage, UITableViewDataSource, UITableViewDel
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: false)
     guard programs.indices.contains(indexPath.row), let api = shell?.api, api.accountReady, presentedViewController == nil else { return }
-    let program = programs[indexPath.row], status = reservations[program.id]
-    let channel = channelsByID[program.channelId], owner = Context(api)
-    let bookingUserName = Int(api.viewer).flatMap { viewerID -> String? in
-      guard viewerID > 0 else { return nil }
-      return viewerNames?[viewerID] ?? shell?.account?.currentName
-    }
-    let dialog = NeoProgramDetailDialog(program: program, channel: channel,
-      logoURL: channel?.hasLogoData == true ? api.url("/channels/\(program.channelId)/logo") : nil,
-      reservationLabel: status?.label(inResult: false), reservationConflict: status?.primary == .conflict,
-      reservationUsers: reservationLabels(status, waiting: viewerNames == nil),
-      alwaysShowBroadcastDetails: api.alwaysShowProgramBroadcastDetails,
-      bookingUserName: bookingUserName) { [weak self] in
-        guard let self, let shell, shell.api === api, api.accountReady, Context(api) == owner,
-              navigationController?.topViewController === self else { return }
-        let related = NeoProgramSearchForm.related(to: program, includeChannel: api.programRelatedIncludesChannel,
-          includeGenre: api.programRelatedIncludesGenre)
-        refreshOnReturn = true
-        shell.pushPage { NeoProgramSearchPage(shell: shell, relatedForm: related) }
-      }
-    let session = NeoReservationSession(api)
-    if status == nil {
-      var users = (viewerNames ?? [:]).map { NeoViewer(id: $0.key, name: $0.value) }.filter { $0.id > 0 }.sorted { $0.id < $1.id }
-      if let id = session.viewerID, !users.contains(where: { $0.id == id }) {
-        users.append(NeoViewer(id: id, name: bookingUserName ?? "ユーザーID: \(id)"))
-      }
-      dialog.configureBooking(userID: session.viewerID, users: users,
-        modes: (configuration ?? shell?.serverConfig)?.encode ?? [], settings: api.quickReservationSettings,
-        onSettingsChange: { [weak self] value in
-          if session.hasSameIdentity(as: self?.shell?.api) { api.quickReservationSettings = value }
-        }, onSubmit: { [weak self, weak dialog] id, settings in
-          guard let self, let dialog else { return }
-          performReservation(in: dialog, owner: session, success: "\(program.name)を予約しました", failure: "予約に失敗しました") { read in
-            try await read.add(programID: program.id, options: settings.options(userID: id))
-          }
-        }, onDetails: { [weak self] in self?.openReservationEditor(.program(program.id), owner: session) })
-    } else if let viewerID = session.viewerID, let entry = status?.entries.first(where: { $0.item.userId == viewerID }) {
-      let rule = entry.item.ruleId, id = entry.item.reserveId
-      let action = NeoReservationAction(kind: entry.kind)
-      var actionTitle: String?
-      var handleAction: (() -> Void)?
-      if entry.kind != .conflict {
-        actionTitle = action.buttonTitle(ruleBased: rule != nil)
-        handleAction = { [weak self, weak dialog] in
-          guard let self, let dialog else { return }
-          performReservation(in: dialog, owner: session, success: action.success(), failure: "予約の変更に失敗しました") { read in
-            try await read.change(id, action: action)
-          }
-        }
-      }
-      dialog.configureExistingReservation(detailsTitle: rule == nil ? "詳細" : "編集", onDetails: { [weak self] in
-        guard let self, let shell, session.hasSameIdentity(as: shell.api), session.api.accountReady else { return }
-        if let rule { shell.pushPage { NeoProgramSearchPage(shell: shell, ruleID: rule) } }
-        else { openReservationEditor(.reservation(id), owner: session) }
-      }, actionTitle: actionTitle, onAction: handleAction)
-    }
-    detail = dialog
+    let program = programs[indexPath.row]
     formView?.dismissDropdown()
-    view.endEditing(true)
-    present(dialog, animated: !UIAccessibility.isReduceMotionEnabled)
-    guard viewerNames == nil, let context else { return }
-    namesTask?.cancel()
-    let generation = queryGeneration
-    namesTask = Task { [weak self, weak dialog] in
-      let values = try? await api.viewers()
-      guard let self, accepts(api, context, generation) else { return }
-      if let values { viewerNames = Dictionary(values.users.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }) }
-      if detail === dialog {
-        if let status { dialog?.updateReservationUsers(reservationLabels(status, waiting: false, failed: values == nil)) }
-        else if let values { dialog?.updateBookingUsers(values.users.filter { $0.id > 0 }) }
-      }
-      namesTask = nil
-    }
-  }
-
-  private func openReservationEditor(_ target: NeoManualReservationPage.Target, owner: NeoReservationSession) {
-    guard let shell, owner.hasSameIdentity(as: shell.api), owner.api.accountReady,
-      navigationController?.topViewController === self else { return }
-    shell.pushPage { NeoManualReservationPage(shell: shell, target: target, owner: owner) }
-  }
-
-  private func performReservation(in dialog: NeoProgramDetailDialog, owner: NeoReservationSession,
-    success: String, failure: String, action: @escaping (NeoReservationSession) async throws -> Void) {
-    guard detail === dialog, owner.hasSameIdentity(as: shell?.api), owner.api.accountReady else { return }
-    let session = NeoReservationSession(owner.api)
-    dialog.setReservationBusy(true)
-    Task { [weak self, weak dialog] in
-      do {
-        try await action(session)
-        guard let self, session.hasSameIdentity(as: shell?.api) else { return }
-        dialog?.finishReservationAction()
-        NotificationCenter.default.post(name: .neoReservationsChanged, object: session.api)
-        shell?.recordingNotice(success)
-      } catch {
-        guard let self, session.hasSameIdentity(as: shell?.api) else { return }
-        dialog?.setReservationBusy(false)
-        shell?.recordingNotice("\(failure): \(error.localizedDescription)", error: true)
-      }
-    }
-  }
-
-  private func reservationLabels(_ status: NeoProgramReserveStatus?, waiting: Bool, failed: Bool = false) -> [String] {
-    status?.entries.map { entry in
-      let user: String
-      if waiting { user = "ユーザー読込中…" }
-      else if failed { user = "予約ユーザー取得失敗" }
-      else if let id = entry.item.userId { user = viewerNames?[id] ?? "ユーザーID: \(id)" }
-      else { user = "ユーザー未指定" }
-      return "\(user)・\(entry.kind.label)"
-    } ?? []
+    programDialog.present(program: program, channel: channelsByID[program.channelId], status: reservations[program.id], api: api)
   }
 }
 
