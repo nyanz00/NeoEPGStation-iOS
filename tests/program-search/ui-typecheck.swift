@@ -31,6 +31,7 @@ final class NeoShell: UIViewController {
   func smokeReservationSwipe(in scroll: UIScrollView, velocity: CGPoint, translation: CGFloat,
     edgeX: CGFloat? = nil, cancelled: Bool = false) -> (tab: Bool, menu: Bool) { (false, false) }
   func returnAfterRuleSave(from page: NeoProgramSearchPage) -> Bool { false }
+  func openGuide(channelID: Int, startAt: Double? = nil) {}
   func goBack() {}
   func recordingNotice(_ message: String, error: Bool = false, warning: Bool = false) {}
   func showPopup(anchor: UIView, entries: [NeoMenuEntry], appearance: NeoAnchoredMenu.Appearance) {}

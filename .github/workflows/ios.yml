@@ -282,7 +282,7 @@ jobs:
               ios/NeoEPGStation/NeoProgramSearchFormView.swift ios/NeoEPGStation/NeoProgramSearchPage.swift \
               ios/NeoEPGStation/NeoProgramSearchControls.swift ios/NeoEPGStation/NeoProgramSearchPicker.swift \
               ios/NeoEPGStation/NeoEncodeUpdates.swift ios/NeoEPGStation/NeoRulesPage.swift ios/NeoEPGStation/NeoRuleCard.swift \
-              ios/NeoEPGStation/NeoProgramDetailDialog.swift ios/NeoEPGStation/NeoProgramSearchSmoke.swift \
+              ios/NeoEPGStation/NeoProgramDetailDialog.swift ios/NeoEPGStation/NeoProgramDialogPresenter.swift ios/NeoEPGStation/NeoProgramSearchSmoke.swift \
               ios/NeoEPGStation/NeoReservationModels.swift ios/NeoEPGStation/NeoReservationAPI.swift \
               ios/NeoEPGStation/NeoReservationCard.swift ios/NeoEPGStation/NeoReservationsPage.swift ios/NeoEPGStation/NeoManualReservationPage.swift \
               ios/NeoEPGStation/NeoRulesSmoke.swift tests/program-search/ui-typecheck.swift
