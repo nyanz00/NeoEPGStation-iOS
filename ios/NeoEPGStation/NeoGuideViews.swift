@@ -434,7 +434,16 @@ final class NeoGuidePanel: UIView {
     }
     addSubview(backdrop); addSubview(surface); surface.addSubview(content)
     accessibilityViewIsModal = true
+    keyboardObserver = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
+      object: nil, queue: .main) { [weak self] note in
+      guard let self, let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+      keyboardFrame = frame
+      UIView.animate(withDuration: 0.25) { self.setNeedsLayout(); self.layoutIfNeeded() }
+    }
   }
+  deinit { if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) } }
+  private var keyboardObserver: NSObjectProtocol?
+  private var keyboardFrame: CGRect = .null
   required init?(coder: NSCoder) { fatalError() }
 
   func show(in host: UIView) {
@@ -460,9 +469,14 @@ final class NeoGuidePanel: UIView {
     let size = contentSize(bounds.width)
     switch placement {
     case .anchored(let anchor):
+      // MUI Popover: below the anchor, moved to stay on screen and above the keyboard.
       let rect = anchor.convert(anchor.bounds, to: self)
+      let keyboardTop = keyboardFrame.isNull ? bounds.height : min(bounds.height, convert(keyboardFrame, from: nil).minY)
+      let limit = max(size.height + 12, keyboardTop - 12)
       let x = min(max(12, rect.maxX - size.width), bounds.width - 12 - size.width)
-      surface.frame = CGRect(x: x, y: rect.maxY, width: size.width, height: size.height)
+      var y = rect.maxY
+      if y + size.height > limit { y = rect.minY - size.height >= 12 ? rect.minY - size.height : limit - size.height }
+      surface.frame = CGRect(x: x, y: max(12, y), width: size.width, height: size.height)
     case .centered:
       surface.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }

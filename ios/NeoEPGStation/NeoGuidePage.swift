@@ -195,6 +195,7 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     guard isViewLoaded, let api = shell?.api else { return }
     palette = .current(api)
     grid.backgroundColor = palette.background
+    size = NeoGuideSize.effective(mobile: mobile, base: api.base)
     if let loaded = loadedSettings, loaded.hours != guideHours || loaded.onlyFree != api.guideOnlyFreePrograms {
       reload(keepOffset: true)
     } else if !schedules.isEmpty {
@@ -678,7 +679,14 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     shell?.showPopup(anchor: moreButton, entries: [
       NeoMenuEntry(title: "予約情報更新", icon: "RefreshOutlined") { [weak self] in self?.rebuildReservations() },
       NeoMenuEntry(title: "表示ジャンル", icon: "BookmarkOutlined") { [weak self] in self?.openGenres() },
+      NeoMenuEntry(title: "表示設定", icon: "SettingsOutlined") { [weak self] in self?.openSettings() },
     ], appearance: .actions)
+  }
+
+  /// Web /guide/setting.
+  private func openSettings() {
+    guard let shell, shell.api != nil, navigationController?.topViewController === self else { return }
+    shell.pushPage { NeoGuideSettingsPage(shell: shell) }
   }
 
   private func rebuildReservations() {
