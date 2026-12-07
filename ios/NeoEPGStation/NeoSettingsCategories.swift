@@ -388,6 +388,18 @@ final class NeoSettingsCategoryPage: NeoPage, UITableViewDataSource, UITableView
     case .annict: buildAnnictPreferences(api)
     case .discord: break
     case .display:
+      // SettingsPage 表示設定: the guide entries (番組表の描画設定 does not apply to the native guide).
+      let guideLength = UITextField(); guideLength.text = String(api.guideLength); guideLength.keyboardType = .numberPad
+      guideLength.textColor = .white; guideLength.borderStyle = .roundedRect; guideLength.backgroundColor = NeoStyle.paper
+      guideLength.widthAnchor.constraint(equalToConstant: 100).isActive = true; guideLength.accessibilityLabel = "番組表の表示時間"
+      row("番組表の表示時間", explanation: "一度に取得・表示する時間", control: guideLength)
+      button("番組表の表示時間を保存") { [weak self, weak guideLength] in
+        guard let self, let value = Int(guideLength?.text ?? ""), value >= 1 else { self?.alert("表示時間は1以上で入力してください。"); return }
+        self.view.endEditing(true); api.guideLength = value; self.alert("設定を保存しました。")
+      }
+      toggle("ダークテーマの配色を無効化する", explanation:"ダークテーマ使用時でも通常時と同じ配色設定になります", on:api.guideForceDisableDark) { api.guideForceDisableDark = $0 }
+      toggle("無料放送のみ表示", on:api.guideOnlyFreePrograms) { api.guideOnlyFreePrograms = $0 }
+      toggle("案内・データ局を表示", explanation:"番組表と放映中に、NHKデータ・案内専用・音声専用チャンネルなども表示する", on:api.showInformationalChannels) { api.showInformationalChannels = $0 }
       toggle("放送詳細を常に表示する", explanation:"番組ダイアログを開いたとき、ジャンルと映像・音声情報を展開して表示する", on:api.alwaysShowProgramBroadcastDetails) { api.alwaysShowProgramBroadcastDetails = $0 }
       toggle("番組からの検索に放送局を含める", on:api.programRelatedIncludesChannel) { api.programRelatedIncludesChannel = $0 }
       toggle("番組からの検索にジャンルを含める", on:api.programRelatedIncludesGenre) { api.programRelatedIncludesGenre = $0 }

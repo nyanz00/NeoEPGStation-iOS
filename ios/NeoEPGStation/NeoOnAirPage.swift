@@ -124,7 +124,7 @@ final class NeoOnAirPage: NeoPage, UICollectionViewDataSource, UICollectionViewD
   private var schedules: [NeoLiveSchedule] = [], forces: [Int:Int] = [:], buttons: [UIButton] = []
   private var visible: [NeoLiveSchedule] = [], waves: [String] = [], wave = "", active = false
   private var pins = Set<Int>()
-  private var textObserver: NSObjectProtocol?
+  private var textObserver: NSObjectProtocol?, channelObserver: NSObjectProtocol?
   private var reloadID = UUID()
   private var pinKey: String { "onair.pins."+(shell?.api?.base.absoluteString ?? "") }
   init(shell: NeoShell) { super.init(title:"放映中",shell:shell) }
@@ -146,6 +146,11 @@ final class NeoOnAirPage: NeoPage, UICollectionViewDataSource, UICollectionViewD
       guard let self, let api = note.object as? NeoAPI, self.shell?.api === api else { return }
       self.scrollUpdate.cancel()
       self.task?.cancel(); self.task = nil; self.schedules = []; self.visible = []; self.list.reloadData(); self.reload()
+    }
+    // 案内・データ局を表示 also applies to on air.
+    channelObserver = NotificationCenter.default.addObserver(forName:.neoGuidePreferencesChanged,object:nil,queue:.main) { [weak self] note in
+      guard let self, let api = note.object as? NeoAPI, self.shell?.api === api else { return }
+      self.reload()
     }
     reload()
   }
@@ -192,7 +197,8 @@ final class NeoOnAirPage: NeoPage, UICollectionViewDataSource, UICollectionViewD
   }
   private func receiveSchedules(_ result: [NeoLiveSchedule], forces: [Int: Int]) {
     let config = shell?.serverConfig
-    let next = result.filter { config?.broadcast?[$0.channel.channelType] != false && $0.channel.defaultVisible }
+    let informational = shell?.api?.showInformationalChannels ?? false
+    let next = result.filter { config?.broadcast?[$0.channel.channelType] != false && $0.channel.isVisible(showInformational: informational) }
     let sameRows = next.count == schedules.count && zip(next, schedules).allSatisfy {
       $0.0.channel.id == $0.1.channel.id && $0.0.channel.channelType == $0.1.channel.channelType
     }
@@ -511,7 +517,8 @@ final class NeoOnAirPage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     }
   }
 #endif
-  deinit { task?.cancel(); timer?.invalidate(); progressTimer?.invalidate(); if let textObserver { NotificationCenter.default.removeObserver(textObserver) } }
+  deinit { task?.cancel(); timer?.invalidate(); progressTimer?.invalidate(); if let textObserver { NotificationCenter.default.removeObserver(textObserver) }
+    if let channelObserver { NotificationCenter.default.removeObserver(channelObserver) } }
 }
 
 // Same compact, centered outlined dialog surface as the mobile Web player.

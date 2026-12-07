@@ -137,16 +137,14 @@ final class NeoGuideCollectionView: UICollectionView, NeoShellSwipePassing {
     timescale.frame.origin = CGPoint(x: bounds.minX, y: 0)
   }
 
-  var atLeftEdge: Bool { contentOffset.x <= -adjustedContentInset.left + 0.5 }
-
-  /// Spec: the drawer swipe starts anywhere once the guide cannot scroll
-  /// further left, otherwise only from the narrow left screen edge.
+  /// Spec: the drawer swipe starts only from the narrow left screen edge,
+  /// whatever the scroll position; elsewhere the guide scrolls (and bounces).
   func acceptsShellSwipe(at point: CGPoint) -> Bool {
-    atLeftEdge || point.x - bounds.minX <= Self.edgeWidth
+    point.x - bounds.minX <= Self.edgeWidth
   }
 
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-    if recognizer === panGestureRecognizer, contentSize.width > bounds.width + 1, menuSwipeAvailable() {
+    if recognizer === panGestureRecognizer, menuSwipeAvailable() {
       let velocity = panGestureRecognizer.velocity(in: self)
       if velocity.x > 0, abs(velocity.x) >= abs(velocity.y) {
         let location = panGestureRecognizer.location(in: self), translation = panGestureRecognizer.translation(in: self)
@@ -204,7 +202,7 @@ final class NeoGuideProgramCell: UICollectionViewCell {
     contentView.addSubview(content)
     dashed.fillColor = UIColor.clear.cgColor
     dashed.strokeColor = NeoGuideStyle.reserveRed.cgColor
-    dashed.lineWidth = 4; dashed.lineDashPattern = [12, 8]
+    dashed.lineWidth = 4; dashed.lineDashPattern = [7, 4]
     dashed.isHidden = true
     layer.addSublayer(dashed)
     isAccessibilityElement = true; accessibilityTraits = .button
@@ -212,17 +210,17 @@ final class NeoGuideProgramCell: UICollectionViewCell {
   required init?(coder: NSCoder) { fatalError() }
 
   /// GuideDomRenderer element + styles.css dark guide rules.
-  func configure(_ program: NeoScheduledProgram, reserve: NeoGuideReserveState?, genreHidden: Bool,
+  func configure(_ program: NeoScheduledProgram, palette: NeoGuidePalette, reserve: NeoGuideReserveState?, genreHidden: Bool,
     fontSize: CGFloat, showNote: Bool) {
     let genre = program.genre1 ?? program.genre2 ?? program.genre3
-    var background = NeoGuideStyle.genreColor(genre), foreground = UIColor.white
-    var borderColor = NeoGuideStyle.programBorder, borderWidth: CGFloat = 1, isDashed = false
-    if genreHidden { background = NeoGuideStyle.hiddenBackground; foreground = NeoGuideStyle.hiddenText }
+    var background = palette.genreColor(genre), foreground = palette.programText
+    var borderColor = palette.programBorder, borderWidth: CGFloat = 1, isDashed = false
+    if genreHidden { background = palette.hiddenBackground; foreground = palette.hiddenText }
     switch reserve?.kind {
     case .normal?: borderColor = NeoGuideStyle.reserveRed; borderWidth = 4
     case .conflict?:
-      background = NeoGuideStyle.conflictBackground; foreground = NeoGuideStyle.darkText; borderWidth = 4; isDashed = true
-    case .skip?, .overlap?: background = NeoGuideStyle.skipBackground; foreground = .white
+      background = palette.conflictBackground; foreground = palette.conflictText; borderWidth = 4; isDashed = true
+    case .skip?, .overlap?: background = palette.skipBackground; foreground = palette.skipText
     case nil: break
     }
     backgroundColor = background
@@ -274,19 +272,19 @@ final class NeoGuideChannelHeader: UIControl {
   private let left = CALayer(), right = CALayer()
   private let size: NeoGuideSize
 
-  init(channel: NeoLiveChannel, size: NeoGuideSize, logoURL: URL?) {
+  init(channel: NeoLiveChannel, size: NeoGuideSize, palette: NeoGuidePalette, logoURL: URL?) {
     self.size = size
     super.init(frame: .zero)
-    backgroundColor = NeoGuideStyle.headerBackground
+    backgroundColor = palette.headerBackground
     logo.backgroundColor = .clear; logo.contentMode = .scaleAspectFit; logo.isUserInteractionEnabled = false
     logo.load(logoURL)
     type.text = channel.waveLabel
-    type.font = .systemFont(ofSize: 12, weight: .bold); type.textColor = .white; type.textAlignment = .right
+    type.font = .systemFont(ofSize: 12, weight: .bold); type.textColor = palette.headerText; type.textAlignment = .right
     name.text = Self.fullWidth(channel.name)
-    name.font = .systemFont(ofSize: CGFloat(size.channelFontsize), weight: .bold); name.textColor = .white
+    name.font = .systemFont(ofSize: CGFloat(size.channelFontsize), weight: .bold); name.textColor = palette.headerText
     name.lineBreakMode = .byTruncatingTail
     [logo, type, name].forEach { $0.isUserInteractionEnabled = false; addSubview($0) }
-    left.backgroundColor = NeoGuideStyle.headerBorder.cgColor; right.backgroundColor = NeoGuideStyle.headerBorder.cgColor
+    left.backgroundColor = palette.headerBorder.cgColor; right.backgroundColor = palette.headerBorder.cgColor
     layer.addSublayer(left); layer.addSublayer(right)
     accessibilityLabel = "\(channel.name)の視聴設定を開く"; accessibilityTraits = .button
   }
@@ -319,13 +317,13 @@ final class NeoGuideChannelHeader: UIControl {
 final class NeoGuideDateHeader: UIView {
   private let label = UILabel()
   private let left = CALayer(), right = CALayer()
-  init(text: String, size: NeoGuideSize) {
+  init(text: String, size: NeoGuideSize, palette: NeoGuidePalette) {
     super.init(frame: .zero)
-    backgroundColor = NeoGuideStyle.headerBackground
-    label.text = text; label.textAlignment = .center; label.textColor = .white
+    backgroundColor = palette.headerBackground
+    label.text = text; label.textAlignment = .center; label.textColor = palette.headerText
     label.font = .systemFont(ofSize: CGFloat(size.channelFontsize), weight: .bold)
     addSubview(label)
-    left.backgroundColor = NeoGuideStyle.headerBorder.cgColor; right.backgroundColor = NeoGuideStyle.headerBorder.cgColor
+    left.backgroundColor = palette.headerBorder.cgColor; right.backgroundColor = palette.headerBorder.cgColor
     layer.addSublayer(left); layer.addSublayer(right)
   }
   required init?(coder: NSCoder) { fatalError() }
@@ -422,10 +420,18 @@ final class NeoGuidePanel: UIView {
     super.init(frame: .zero)
     backdrop.backgroundColor = dimmed ? UIColor.black.withAlphaComponent(0.5) : .clear
     backdrop.addAction(UIAction { [weak self] _ in self?.dismiss() }, for: .touchUpInside)
-    surface.backgroundColor = NeoStyle.popupPaper
     surface.layer.cornerRadius = 4
-    surface.layer.shadowColor = UIColor.black.cgColor; surface.layer.shadowOpacity = 0.3
-    surface.layer.shadowRadius = 8; surface.layer.shadowOffset = CGSize(width: 0, height: 4)
+    surface.layer.shadowColor = UIColor.black.cgColor
+    if case .centered = placement {
+      // GuidePage day Dialog: programDialogPaper (dialogSurfacePaper) with a 4px radius.
+      surface.backgroundColor = NeoStyle.paper
+      surface.layer.borderWidth = 1; surface.layer.borderColor = NeoStyle.border.cgColor
+      surface.layer.shadowOpacity = 0.35; surface.layer.shadowRadius = 28; surface.layer.shadowOffset = CGSize(width: 0, height: 16)
+    } else {
+      // MUI Menu / Popover paper (elevation 8 overlay).
+      surface.backgroundColor = NeoStyle.popupPaper
+      surface.layer.shadowOpacity = 0.3; surface.layer.shadowRadius = 8; surface.layer.shadowOffset = CGSize(width: 0, height: 4)
+    }
     addSubview(backdrop); addSubview(surface); surface.addSubview(content)
     accessibilityViewIsModal = true
   }
@@ -435,14 +441,15 @@ final class NeoGuidePanel: UIView {
     frame = host.bounds; autoresizingMask = [.flexibleWidth, .flexibleHeight]
     host.addSubview(self); setNeedsLayout(); layoutIfNeeded()
     alpha = 0
-    UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.15) { self.alpha = 1 }
+    // MUI Fade: 225ms enter, 195ms leave.
+    UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.225) { self.alpha = 1 }
   }
 
   func dismiss() {
     guard superview != nil else { return }
     endEditing(true)
     let done = onDismiss; onDismiss = nil
-    UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.12, animations: { self.alpha = 0 }) { _ in
+    UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.195, animations: { self.alpha = 0 }) { _ in
       self.removeFromSuperview(); done?()
     }
   }

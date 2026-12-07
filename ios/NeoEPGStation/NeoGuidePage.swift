@@ -28,6 +28,9 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
   private var shown: [NeoGuideSchedule] = []
   private var shownStart: Double = 0, shownColumnStarts: [Double]?, shownHours = 24
   private var size = NeoGuideSize.mobile
+  private var palette = NeoGuidePalette.current(nil)
+  /// Settings the shown data was fetched with (guideLength, isShowOnlyFreePrograms).
+  private var loadedSettings: (hours: Int, onlyFree: Bool)?
   private var mobile = true
   private var hiddenGenres = Set<Int>()
   private var reserves: [Int: NeoProgramReserveStatus] = [:]
@@ -69,7 +72,7 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
   private let titleLogo = NeoThumbnail()
 
   private var isSingleStation: Bool { position.channelID != nil }
-  private var guideHours: Int { isSingleStation ? 24 : NeoGuidePreferences.length(base: shell?.api?.base) }
+  private var guideHours: Int { isSingleStation ? 24 : shell?.api?.guideLength ?? 24 }
   private var viewportWidth: CGFloat { view.window?.bounds.width ?? UIScreen.main.bounds.width }
   /// theme.breakpoints.down('md')
   private var compactHeader: Bool { viewportWidth < 900 }
@@ -81,7 +84,8 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = NeoStyle.background
-    grid.backgroundColor = NeoStyle.background
+    palette = .current(shell?.api)
+    grid.backgroundColor = palette.background
     grid.dataSource = self; grid.delegate = self
     grid.register(NeoGuideProgramCell.self, forCellWithReuseIdentifier: "program")
     grid.accessibilityIdentifier = "guide-grid"
@@ -110,6 +114,10 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     observers.append(center.addObserver(forName: .neoReservationsChanged, object: nil, queue: .main) { [weak self] note in
       guard let self, (note.object as? NeoAPI) === self.shell?.api else { return }
       self.loadReserves()
+    })
+    observers.append(center.addObserver(forName: .neoGuidePreferencesChanged, object: nil, queue: .main) { [weak self] note in
+      guard let self, (note.object as? NeoAPI) === self.shell?.api else { return }
+      self.applyPreferences()
     })
     for name in [Notification.Name.neoAccountChanged, .neoTextPreferencesChanged] {
       observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -181,6 +189,19 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     }
   }
 
+  /// Settings page changes: refetch for the guide length or free-only
+  /// filter, otherwise redraw for the colors and informational channels.
+  private func applyPreferences() {
+    guard isViewLoaded, let api = shell?.api else { return }
+    palette = .current(api)
+    grid.backgroundColor = palette.background
+    if let loaded = loadedSettings, loaded.hours != guideHours || loaded.onlyFree != api.guideOnlyFreePrograms {
+      reload(keepOffset: true)
+    } else if !schedules.isEmpty {
+      rebuildLayout(offset: stage == .ready ? grid.contentOffset : nil)
+    }
+  }
+
   private func reload(keepOffset: Bool) {
     guard let shell, let api = shell.api else { return }
     loadGeneration += 1
@@ -193,7 +214,8 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     updateHeader(); render()
     loadReserves()
     guard api.accountReady else { loadTask = nil; return }
-    let halfWidth = api.isHalfWidthDisplayed, user = api.viewer, headers = api.profileHeaders
+    let halfWidth = api.isHalfWidthDisplayed, user = api.viewer, headers = api.profileHeaders, onlyFree = api.guideOnlyFreePrograms
+    loadedSettings = (hours, onlyFree)
     loadTask = Task { [weak self] in
       if shell.serverConfig == nil { await shell.refreshServerConfig() }
       guard let self, !Task.isCancelled, attempt == loadGeneration, shell.api === api else { return }
@@ -208,15 +230,14 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
         let result: [NeoGuideSchedule]
         if let channel = target.channelID {
           result = try await api.guideChannelSchedules(channelID: channel, startAt: target.startAt, days: Self.singleStationDays,
-            halfWidth: halfWidth, user: user, headers: headers)
+            halfWidth: halfWidth, onlyFree: onlyFree, user: user, headers: headers)
         } else {
           result = try await api.guideSchedules(startAt: target.startAt, endAt: target.startAt + Double(hours) * NeoGuideTime.hour,
-            wave: target.wave, availableTypes: types, halfWidth: halfWidth, user: user, headers: headers)
+            wave: target.wave, availableTypes: types, halfWidth: halfWidth, onlyFree: onlyFree, user: user, headers: headers)
         }
         guard !Task.isCancelled, attempt == loadGeneration, shell.api === api else { return }
         loadTask = nil
-        // settings.isShowInformationalChannels defaults to false.
-        schedules = target.channelID == nil ? result.filter { $0.channel.defaultVisible } : result
+        schedules = result
         loadedAt = Date()
         updateHeader()
         rebuildLayout(offset: offset)
@@ -285,7 +306,15 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     rebuildLayout(offset: CGPoint(x: -grid.contentInset.left, y: stage == .ready ? grid.contentOffset.y : -grid.contentInset.top))
   }
 
+  /// GuidePage visibleSchedules: informational channels only when enabled (normal view).
+  private var visibleSchedules: [NeoGuideSchedule] {
+    guard !isSingleStation else { return schedules }
+    let informational = shell?.api?.showInformationalChannels ?? false
+    return schedules.filter { $0.channel.isVisible(showInformational: informational) }
+  }
+
   private func filtered() -> [NeoGuideSchedule] {
+    let schedules = visibleSchedules
     guard !isSingleStation else { return schedules }
     let tokens = filterText.components(separatedBy: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{3000}")))
       .map(Self.normalizeFilter).filter { !$0.isEmpty }
@@ -322,7 +351,7 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
       layout.update(data, columnWidth: CGFloat(size.channelWidth), hourHeight: CGFloat(size.timescaleHeight))
       buildOverlays()
       grid.reloadData()
-      stage = schedules.isEmpty ? .empty : columns.isEmpty ? .noMatch : .ready
+      stage = visibleSchedules.isEmpty ? .empty : columns.isEmpty ? .noMatch : .ready
       render()
       view.layoutIfNeeded(); grid.layoutIfNeeded()
       setOffset(offset ?? CGPoint(x: -grid.contentInset.left, y: -grid.contentInset.top))
@@ -352,9 +381,9 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
 
     grid.corner.subviews.forEach { $0.removeFromSuperview() }
     grid.corner.frame.size = CGSize(width: timeWidth, height: height)
-    grid.corner.backgroundColor = NeoGuideStyle.cornerBackground
+    grid.corner.backgroundColor = palette.cornerBackground
     let cornerLine = UIView(frame: CGRect(x: timeWidth - 1, y: 0, width: 1, height: height))
-    cornerLine.backgroundColor = NeoGuideStyle.cornerBorder; grid.corner.addSubview(cornerLine)
+    cornerLine.backgroundColor = palette.cornerBorder; grid.corner.addSubview(cornerLine)
 
     grid.channelStrip.subviews.forEach { $0.removeFromSuperview() }
     grid.channelStrip.frame.size = CGSize(width: CGFloat(shown.count) * width, height: height)
@@ -362,12 +391,12 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     for (index, schedule) in shown.enumerated() {
       let frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: height)
       if isSingleStation {
-        let date = NeoGuideDateHeader(text: NeoGuideTime.dateLabel(shownColumnStarts?[safeIndex: index] ?? shownStart), size: size)
+        let date = NeoGuideDateHeader(text: NeoGuideTime.dateLabel(shownColumnStarts?[safeIndex: index] ?? shownStart), size: size, palette: palette)
         date.frame = frame; grid.channelStrip.addSubview(date)
       } else {
         let channel = schedule.channel
         let logo = channel.hasLogoData == true ? api?.url("/channels/\(channel.id)/logo") : nil
-        let button = NeoGuideChannelHeader(channel: channel, size: size, logoURL: logo)
+        let button = NeoGuideChannelHeader(channel: channel, size: size, palette: palette, logoURL: logo)
         button.frame = frame
         button.addAction(UIAction { [weak self] _ in self?.openStream(channel.id) }, for: .touchUpInside)
         grid.channelStrip.addSubview(button)
@@ -515,7 +544,7 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     guard shown.indices.contains(placement.column), shown[placement.column].programs.indices.contains(placement.program) else { return }
     let program = shown[placement.column].programs[placement.program]
     let genre = program.genre1 ?? program.genre2 ?? program.genre3
-    cell.configure(program, reserve: reserveStates[program.id], genreHidden: genre.map { hiddenGenres.contains($0) } ?? false,
+    cell.configure(program, palette: palette, reserve: reserveStates[program.id], genreHidden: genre.map { hiddenGenres.contains($0) } ?? false,
       fontSize: size.programFont, showNote: placement.frame.height >= 24 && size.channelWidth >= 48)
   }
 
@@ -625,7 +654,7 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
       let target = index == 0 ? NeoGuideTime.startOfHour(NeoGuideTime.now) : today + Double(index) * NeoGuideTime.day
       let button = UIButton(type: .system)
       button.setTitle(NeoGuideTime.dateLabel(today + Double(index) * NeoGuideTime.day), for: .normal)
-      button.titleLabel?.font = .systemFont(ofSize: 16)
+      button.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
       button.setTitleColor(.white, for: .normal); button.setTitleColor(UIColor.white.withAlphaComponent(0.3), for: .disabled)
       button.isEnabled = !(position.startAt == target && scrollTop <= 1)
       button.addAction(UIAction { [weak self, weak value] _ in

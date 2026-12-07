@@ -68,7 +68,8 @@ final class NeoLiveCoordinator: NSObject {
         let schedules = try JSONDecoder().decode([NeoLiveSchedule].self,from:data)
         guard let current = schedules.first(where: { $0.channel.id == self.channelID }) else { return }
         var context = current.context(base:self.base)
-        context["liveChannels"] = schedules.filter { $0.channel.defaultVisible }.map { $0.context(base:self.base) }
+        let informational = NeoAPI.showsInformationalChannels(base:self.base)
+        context["liveChannels"] = schedules.filter { $0.channel.isVisible(showInformational:informational) }.map { $0.context(base:self.base) }
         self.onMetadata?(context)
       } catch { /* Program metadata failure never interrupts a healthy stream. */ }
     }

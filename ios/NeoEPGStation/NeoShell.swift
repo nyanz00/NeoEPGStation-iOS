@@ -1379,9 +1379,10 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     while let current = candidate, current !== view {
       if current is UISlider || current is UISwitch || current is UITextField || current is UITextView { return false }
       if let scroll = current as? UIScrollView {
-        if scroll.contentSize.width > scroll.bounds.width + 1 {
-          guard let passing = scroll as? NeoShellSwipePassing, passing.acceptsShellSwipe(at: touch.location(in: scroll)) else { return false }
-        }
+        if let passing = scroll as? NeoShellSwipePassing {
+          // The guide passes only edge swipes, even when it fits horizontally.
+          guard passing.acceptsShellSwipe(at: touch.location(in: scroll)) else { return false }
+        } else if scroll.contentSize.width > scroll.bounds.width + 1 { return false }
         if swipeScroll == nil { swipeScroll = scroll }
       }
       candidate = current.superview

@@ -81,24 +81,117 @@ enum NeoGuidePreferences {
   static func saveHiddenGenres(_ value: Set<Int>, base: URL) {
     UserDefaults.standard.set(value.sorted(), forKey: "guide.hiddenGenres." + base.absoluteString)
   }
-  /// settings.guideLength (Web default 24 hours).
-  static func length(base: URL?) -> Int {
-    guard let base, let value = UserDefaults.standard.object(forKey: "guide.length." + base.absoluteString) as? Int else { return 24 }
-    return min(48, max(1, value))
+}
+
+extension Notification.Name {
+  /// object: the NeoAPI whose guide display preferences changed.
+  static let neoGuidePreferencesChanged = Notification.Name("NeoGuidePreferencesChanged")
+}
+
+/// SettingsPage 表示設定: the guide entries of AppSettings, per server.
+extension NeoAPI {
+  private func guideKey(_ name: String) -> String { "guide.\(name)." + base.absoluteString }
+  private func guideChanged() { NotificationCenter.default.post(name: .neoGuidePreferencesChanged, object: self) }
+  /// guideLength (default 24, at least 1 hour).
+  var guideLength: Int {
+    get { max(1, UserDefaults.standard.object(forKey: guideKey("length")) as? Int ?? 24) }
+    set { UserDefaults.standard.set(max(1, newValue), forKey: guideKey("length")); guideChanged() }
+  }
+  /// isForceDisableDarkThemeForGuide.
+  var guideForceDisableDark: Bool {
+    get { UserDefaults.standard.bool(forKey: guideKey("forceDisableDark")) }
+    set { UserDefaults.standard.set(newValue, forKey: guideKey("forceDisableDark")); guideChanged() }
+  }
+  /// isShowOnlyFreePrograms.
+  var guideOnlyFreePrograms: Bool {
+    get { UserDefaults.standard.bool(forKey: guideKey("onlyFree")) }
+    set { UserDefaults.standard.set(newValue, forKey: guideKey("onlyFree")); guideChanged() }
+  }
+  /// isShowInformationalChannels: the guide, on air and the live player's channel list.
+  static func showsInformationalChannels(base: URL) -> Bool {
+    UserDefaults.standard.bool(forKey: "display.informationalChannels." + base.absoluteString)
+  }
+  var showInformationalChannels: Bool {
+    get { Self.showsInformationalChannels(base: base) }
+    set { UserDefaults.standard.set(newValue, forKey: "display.informationalChannels." + base.absoluteString); guideChanged() }
+  }
+  /// GuidePage: theme.palette.mode === 'dark' && !isForceDisableDarkThemeForGuide.
+  var guideUsesDarkColors: Bool { NeoGuideStyle.appUsesDarkTheme && !guideForceDisableDark }
+}
+
+extension NeoLiveChannel {
+  /// Web visibleOnAirSchedules / GuidePage: informational channels only when enabled.
+  func isVisible(showInformational: Bool) -> Bool { showInformational || defaultVisible }
+}
+
+/// core/storage/guide.ts GuideColorSettings (17 colors each: genres 0-15, then no genre).
+struct NeoGuideColors: Codable, Equatable {
+  var light: [String], dark: [String]
+
+  static let `default` = NeoGuideColors(
+    light: ["#abe6f6", "#f3f8c3", "#afd3f6", "#f8c6cb", "#d9efa8", "#ebccf0", "#fbe0b9", "#fcd1df",
+      "#aeb9f9", "#eaffd1", "#b7e3b8", "#c3f0ec", "#ffffff", "#ffffff", "#ffffff", "#ffffff", "#ffffff"],
+    dark: ["#40b6bd", "#97a039", "#59b1c7", "#d88686", "#7fa534", "#cf56a1", "#d85b2a", "#eb8242",
+      "#515585", "#83a993", "#2c7873", "#46b3e6", "#445165", "#445165", "#445165", "#445165", "#445165"])
+
+  /// loadGuideColorSettings: invalid or missing entries fall back per color.
+  static func stored(base: URL?) -> NeoGuideColors {
+    guard let base, let data = UserDefaults.standard.data(forKey: "guide.colors." + base.absoluteString),
+      let value = try? JSONDecoder().decode(NeoGuideColors.self, from: data) else { return .default }
+    func palette(_ values: [String], _ fallback: [String]) -> [String] {
+      fallback.indices.map { index in values.indices.contains(index) && NeoGuideStyle.rgb(values[index]) != nil ? values[index].lowercased() : fallback[index] }
+    }
+    return NeoGuideColors(light: palette(value.light, Self.default.light), dark: palette(value.dark, Self.default.dark))
+  }
+  static func save(_ value: NeoGuideColors, base: URL) {
+    if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: "guide.colors." + base.absoluteString) }
   }
 }
 
+/// Every color of one guide rendering (GuidePage, GuideDomRenderer and styles.css).
+struct NeoGuidePalette {
+  let dark: Bool
+  let genres: [UIColor]
+  static func current(_ api: NeoAPI?) -> NeoGuidePalette {
+    let dark = api?.guideUsesDarkColors ?? NeoGuideStyle.appUsesDarkTheme
+    let colors = NeoGuideColors.stored(base: api?.base)
+    let values = dark ? colors.dark : colors.light
+    return NeoGuidePalette(dark: dark, genres: values.map { NeoGuideStyle.rgb($0).map { NeoGuideStyle.hex($0) } ?? .white })
+  }
+  /// genreColor(): genres 0-15, index 16 when the genre is missing or out of range.
+  func genreColor(_ genre: Int?) -> UIColor {
+    let index = genre.flatMap { (0..<16).contains($0) ? $0 : nil } ?? 16
+    return genres.indices.contains(index) ? genres[index] : NeoGuideStyle.hex(dark ? 0x445165 : 0xffffff)
+  }
+  /// Scroller: background.default, or #fff when the dark colors are disabled.
+  var background: UIColor { dark ? NeoStyle.background : .white }
+  var programText: UIColor { dark ? .white : NeoGuideStyle.hex(0x202124) }
+  var programBorder: UIColor { NeoGuideStyle.hex(dark ? 0x443737 : 0xcccccc) }
+  var hiddenBackground: UIColor { NeoGuideStyle.hex(dark ? 0x272121 : 0xf8f8f8) }
+  var hiddenText: UIColor { NeoGuideStyle.hex(0x888888) }
+  var conflictBackground: UIColor { NeoGuideStyle.hex(dark ? 0xf6c90e : 0xfffd6b) }
+  var conflictText: UIColor { NeoGuideStyle.hex(0x202124) }
+  var skipBackground: UIColor { NeoGuideStyle.hex(dark ? 0x717171 : 0xaaaaaa) }
+  var skipText: UIColor { dark ? .white : NeoGuideStyle.hex(0x202124) }
+  var headerBackground: UIColor { NeoGuideStyle.hex(dark ? 0x393e46 : 0x999999) }
+  var headerText: UIColor { dark ? .white : NeoGuideStyle.hex(0x202124) }
+  var headerBorder: UIColor { NeoGuideStyle.hex(dark ? 0x888888 : 0xcccccc) }
+  var cornerBackground: UIColor { NeoGuideStyle.hex(dark ? 0x282d34 : 0x999999) }
+  var cornerBorder: UIColor { dark ? UIColor.white.withAlphaComponent(0.18) : NeoGuideStyle.hex(0xcccccc) }
+}
+
 enum NeoGuideStyle {
+  /// The app has only the dark theme today; a light theme would switch this.
+  static var appUsesDarkTheme: Bool { true }
   static func hex(_ value: UInt32, alpha: CGFloat = 1) -> UIColor {
     UIColor(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
       blue: CGFloat(value & 0xff) / 255, alpha: alpha)
   }
-  // defaultGuideColorSettings.dark (index 16: no genre).
-  static let darkGenreColors: [UInt32] = [0x40b6bd, 0x97a039, 0x59b1c7, 0xd88686, 0x7fa534, 0xcf56a1, 0xd85b2a, 0xeb8242,
-    0x515585, 0x83a993, 0x2c7873, 0x46b3e6, 0x445165, 0x445165, 0x445165, 0x445165, 0x445165]
-  static func genreColor(_ genre: Int?) -> UIColor {
-    let index = genre.flatMap { (0..<16).contains($0) ? $0 : nil } ?? 16
-    return hex(darkGenreColors[index])
+  /// "#rrggbb" (the stored palette format) to 0xrrggbb.
+  static func rgb(_ text: String) -> UInt32? {
+    let value = text.trimmingCharacters(in: .whitespaces)
+    guard value.count == 7, value.hasPrefix("#") else { return nil }
+    return UInt32(value.dropFirst(), radix: 16)
   }
   static let hourColors: [UInt32] = [0x652ffc, 0x3f2cf3, 0x2923d5, 0x2520c0, 0x98c32f, 0xb4c831, 0xd1cc34, 0xefcc35,
     0xffcd3e, 0xffc636, 0xfeaf33, 0xfe9c30, 0xfe882f, 0xfe7b2d, 0xfe712c, 0xfd692b, 0xfd5f25, 0xfd572b,
@@ -114,20 +207,10 @@ enum NeoGuideStyle {
     let luminance = ((0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)) * 1000).rounded() / 1000
     return (1 + 0.05) / (luminance + 0.05)
   }
-  // GuidePage / styles.css dark guide values.
-  static let headerBackground = hex(0x393e46)
-  static let headerBorder = hex(0x888888)
-  static let cornerBackground = hex(0x282d34)
-  static let cornerBorder = UIColor.white.withAlphaComponent(0.18)
+  // Values shared by both guide color modes.
   static let hourBorder = UIColor.white.withAlphaComponent(0.4)
   static let rowLine = UIColor(red: 128 / 255, green: 128 / 255, blue: 128 / 255, alpha: 0.28)
   static let columnLine = UIColor(red: 128 / 255, green: 128 / 255, blue: 128 / 255, alpha: 0.2)
-  static let programBorder = hex(0x443737)
-  static let hiddenBackground = hex(0x272121)
-  static let hiddenText = hex(0x888888)
-  static let conflictBackground = hex(0xf6c90e)
-  static let skipBackground = hex(0x717171)
-  static let darkText = hex(0x202124)
   static let reserveRed = hex(0xff0000)
 }
 
@@ -222,12 +305,14 @@ private extension Array {
 
 extension NeoAPI {
   /// GET /schedules, the Web GuidePage ScheduleOption for the selected wave.
-  func guideSchedules(startAt: Double, endAt: Double, wave: String?, availableTypes: [String], halfWidth: Bool,
+  func guideSchedules(startAt: Double, endAt: Double, wave: String?, availableTypes: [String], halfWidth: Bool, onlyFree: Bool,
     user: String, headers: [String: String]) async throws -> [NeoGuideSchedule] {
     let basic = ["GR", "BS", "CS", "SKY", "BS4K"]
     var parts = URLComponents(url: url("/schedules"), resolvingAgainstBaseURL: false)!
     var items: [URLQueryItem] = [.init(name: "startAt", value: String(Int64(startAt))), .init(name: "endAt", value: String(Int64(endAt))),
       .init(name: "isHalfWidth", value: String(halfWidth))]
+    // isFree: settings.isShowOnlyFreePrograms || undefined
+    if onlyFree { items.append(.init(name: "isFree", value: "true")) }
     for type in ["GR", "BS", "CS", "SKY"] { items.append(.init(name: type, value: String(wave == nil || wave == type))) }
     items.append(.init(name: "BS4K", value: String(wave == "BS4K" || (wave == nil && availableTypes.contains("BS4K")))))
     let extra = wave == nil ? availableTypes.filter { !basic.contains($0) } : wave.map { basic.contains($0) ? [] : [$0] } ?? []
@@ -237,11 +322,12 @@ extension NeoAPI {
   }
 
   /// GET /schedules/{channelId}: one station, one schedule per day.
-  func guideChannelSchedules(channelID: Int, startAt: Double, days: Int, halfWidth: Bool,
+  func guideChannelSchedules(channelID: Int, startAt: Double, days: Int, halfWidth: Bool, onlyFree: Bool,
     user: String, headers: [String: String]) async throws -> [NeoGuideSchedule] {
     var parts = URLComponents(url: url("/schedules/\(channelID)"), resolvingAgainstBaseURL: false)!
     parts.queryItems = [.init(name: "startAt", value: String(Int64(startAt))), .init(name: "days", value: String(days)),
       .init(name: "isHalfWidth", value: String(halfWidth))]
+    if onlyFree { parts.queryItems?.append(.init(name: "isFree", value: "true")) }
     return try await request(parts.url!, user: user, headers: headers)
   }
 }
