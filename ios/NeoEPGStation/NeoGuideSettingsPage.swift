@@ -29,7 +29,7 @@ final class NeoGuideSettingsPage: NeoPage, UIColorPickerViewControllerDelegate {
     "#fff9c4", "#fff59d", "#fff176", "#ffee58", "#ffe0b2", "#ffcc80", "#ffb74d", "#ffa726", "#ffccbc", "#ffab91", "#ff8a65",
     "#ff7043"]
 
-  private var tab = Tab.size
+  private var activeTab = Tab.size
   private var tablet = NeoGuideSize.tablet, mobile = NeoGuideSize.mobile
   private var colors = NeoGuideColors.default
   private let scroll = UIScrollView()
@@ -93,7 +93,7 @@ final class NeoGuideSettingsPage: NeoPage, UIColorPickerViewControllerDelegate {
     let tabWidth = tabsCard.bounds.width / 2
     sizeTab.frame = CGRect(x: 0, y: 0, width: tabWidth, height: 48)
     colorTab.frame = CGRect(x: tabWidth, y: 0, width: tabWidth, height: 48)
-    indicator.frame = CGRect(x: tab == .size ? 0 : tabWidth, y: 46, width: tabWidth, height: 2)
+    indicator.frame = CGRect(x: activeTab == .size ? 0 : tabWidth, y: 46, width: tabWidth, height: 2)
   }
 
   // MARK: Building
@@ -125,14 +125,14 @@ final class NeoGuideSettingsPage: NeoPage, UIColorPickerViewControllerDelegate {
   }
 
   private func select(_ next: Tab) {
-    guard next != tab else { return }
+    guard next != activeTab else { return }
     panel?.dismiss()
-    tab = next
+    activeTab = next
     rebuild()
   }
 
   private func styleTabs() {
-    for (button, title, selected) in [(sizeTab, "サイズ", tab == .size), (colorTab, "色", tab == .color)] {
+    for (button, title, selected) in [(sizeTab, "サイズ", activeTab == .size), (colorTab, "色", activeTab == .color)] {
       var configuration = UIButton.Configuration.plain()
       configuration.title = title
       configuration.baseForegroundColor = selected ? NeoStyle.accent : NeoStyle.muted
@@ -149,7 +149,7 @@ final class NeoGuideSettingsPage: NeoPage, UIColorPickerViewControllerDelegate {
     cards = []; columnGroups = []
     addCard(tabsCard, maxWidth: 1000)
     styleTabs()
-    switch tab {
+    switch activeTab {
     case .size: buildSize()
     case .color: buildColors()
     }
