@@ -23,6 +23,7 @@ final class NeoActiveRecordingsPage: NeoPage, UITableViewDataSource, UITableView
   private var listedDrops: [Int: NeoDropLog] = [:], liveDrops: [Int: NeoDropLog] = [:], dropStatus: [Int: NeoDropLog] = [:]
   private var page = 1, requestedPage = 1, pageCount = 1, pageLength = 24
   private var editingSelection = false, selected: Set<Int> = []
+  private var isTableScrolling = false
   private var visible = false, loaded = false, reloadPending = false
   private var session: NeoReservationSession?
   private var listTask: Task<Void, Never>?, dropsTask: Task<Void, Never>?, mutationTask: Task<Void, Never>?, statusTask: Task<Void, Never>?
@@ -74,12 +75,14 @@ final class NeoActiveRecordingsPage: NeoPage, UITableViewDataSource, UITableView
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     visible = true
+    setTitleAnimationAllowed(!table.isDragging && !table.isDecelerating)
     foregrounded()
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     visible = false
+    setTitleAnimationAllowed(false)
     backgrounded()
   }
 
@@ -331,6 +334,36 @@ final class NeoActiveRecordingsPage: NeoPage, UITableViewDataSource, UITableView
     cell.updateDrop(dropStatus[item.id])
     cell.onMenu = { [weak self] in self?.showMenu(item.id, anchor: $0) }
     return cell
+  }
+
+  func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+    (cell as? NeoActiveRecordingCard)?.allowsTitleAnimation = visible && !isTableScrolling
+  }
+
+  func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+    (cell as? NeoActiveRecordingCard)?.allowsTitleAnimation = false
+  }
+
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    guard scrollView === table else { return }
+    setTitleAnimationAllowed(false)
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    guard scrollView === table, !decelerate else { return }
+    setTitleAnimationAllowed(true)
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    guard scrollView === table else { return }
+    setTitleAnimationAllowed(true)
+  }
+
+  private func setTitleAnimationAllowed(_ allowed: Bool) {
+    isTableScrolling = !allowed
+    for cell in table.visibleCells.compactMap({ $0 as? NeoActiveRecordingCard }) {
+      cell.allowsTitleAnimation = visible && allowed
+    }
   }
 
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

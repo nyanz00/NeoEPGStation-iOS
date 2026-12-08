@@ -43,6 +43,14 @@ private final class NeoZoomHaptics {
   }
 }
 
+private final class NeoPlayerCommentButton: UIButton {
+  var onActivate: (() -> Bool)?
+
+  override func accessibilityActivate() -> Bool {
+    onActivate?() ?? false
+  }
+}
+
 // UIKit controls stay independent of VLC's drawable and native playback clock.
 @objc(NeoPlayerChrome)
 final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
@@ -62,7 +70,9 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   private var downloadedRanges: [[NSNumber]] = []
   @objc let timeline: UISlider = NeoPlayerSeekSlider()
   @objc let playButton = UIButton(type: .system), pipButton = UIButton(type: .system)
-  @objc let subtitleButton = UIButton(type: .system), commentButton = UIButton(type: .system)
+  @objc let subtitleButton = UIButton(type: .system)
+  private let commentControl = NeoPlayerCommentButton(type: .system)
+  @objc var commentButton: UIButton { commentControl }
   @objc var onAction: ((String) -> Void)?
   @objc private(set) var commentVersion = -1
   @objc private(set) var panelOpen = false
@@ -214,7 +224,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     configure(infoButton, icon: "InfoOutlined", label: "番組情報", action: "program")
     configure(pipButton, symbol: "pip.enter", label: "コメント付きPiP", action: "pip")
     pipButton.setImage(fittedSymbol("pip.enter"), for: .normal)
-    configure(commentButton, icon: "ChatBubbleOutlineOutlined", label: "コメント設定", action: "comments-settings")
+    configureCommentButton()
     configure(settingsButton, icon: "SettingsOutlined", label: "プレイヤー設定", action: "settings")
     configure(rotationButton, icon: "ScreenRotationRounded", label: "画面の向きを切り替えて固定", action: "rotate")
     rotationButton.setImage(playerIcon("ScreenRotationRounded", side: 32), for: .normal)
@@ -343,6 +353,60 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     button.setImage(icon.map { NeoIcon.image($0) } ?? symbol.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)) }, for: .normal)
     button.tintColor = .white; button.accessibilityLabel = label; button.accessibilityIdentifier = "player-\(action)"
     button.addAction(UIAction { [weak self] _ in self?.perform(action) }, for: .touchUpInside)
+  }
+  private func configureCommentButton() {
+    commentControl.tintColor = .white
+    commentControl.accessibilityLabel = "コメント"
+    commentControl.accessibilityIdentifier = "player-comments"
+    commentControl.onActivate = { [weak self] in self?.openCommentPanel() ?? false }
+    commentControl.accessibilityCustomActions = [
+      UIAccessibilityCustomAction(name: "コメントの表示を切り替え") { [weak self] _ in
+        self?.toggleCommentDisplay() ?? false
+      },
+      UIAccessibilityCustomAction(name: "コメント設定を開く") { [weak self] _ in
+        self?.openCommentSettings() ?? false
+      }
+    ]
+    updateCommentButton(enabled: NeoViewingPreferences.commentsEnabled)
+
+    let tap = UITapGestureRecognizer(target: self, action: #selector(tapCommentButton))
+    let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapCommentButton))
+    doubleTap.numberOfTapsRequired = 2
+    let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdCommentButton(_:)))
+    tap.require(toFail: doubleTap)
+    tap.require(toFail: hold)
+    doubleTap.require(toFail: hold)
+    let gestures: [UIGestureRecognizer] = [tap, doubleTap, hold]
+    gestures.forEach(commentControl.addGestureRecognizer)
+  }
+  private func updateCommentButton(enabled: Bool) {
+    let value = enabled ? "表示中" : "非表示"
+    guard value != commentControl.accessibilityValue else { return }
+    commentControl.accessibilityValue = value
+    commentControl.setImage(NeoIcon.image(enabled ? "ChatBubbleSymbol" : "ChatBubbleOffSymbol"), for: .normal)
+  }
+  @discardableResult private func openCommentPanel() -> Bool {
+    guard commentControl.isEnabled else { return false }
+    onAction?("interaction")
+    if !wantsCommentRows { selectPanel("comments", toggle: false) }
+    return true
+  }
+  @discardableResult private func toggleCommentDisplay() -> Bool {
+    guard commentControl.isEnabled, let overlay = commentOverlay else { return false }
+    onAction?("interaction")
+    overlay.enabled.toggle()
+    updateCommentButton(enabled: overlay.enabled)
+    return true
+  }
+  @objc private func tapCommentButton() { openCommentPanel() }
+  @objc private func doubleTapCommentButton() { toggleCommentDisplay() }
+  @discardableResult private func openCommentSettings() -> Bool {
+    guard commentControl.isEnabled else { return false }
+    perform("comments-settings")
+    return true
+  }
+  @objc private func holdCommentButton(_ gesture: UILongPressGestureRecognizer) {
+    if gesture.state == .began { openCommentSettings() }
   }
   private func playerIcon(_ name: String, side: CGFloat) -> UIImage {
     UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
@@ -623,6 +687,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
       guard let time = row["time"] as? Double, let text = row["text"] as? String else { return nil }
       return (row["id"] as? Int ?? index,time,text,row["postedAt"] as? Double)
     }
+    if tab == "comments" { panelTitle.text = commentPanelTitle }
     if !comments.indices.contains(lastCommentIndex) || previous?.id != comments[lastCommentIndex].id || previous?.time != comments[lastCommentIndex].time || previous?.text != comments[lastCommentIndex].text { lastCommentIndex = -1 }
     commentList.reloadData(); commentList.layoutIfNeeded()
     if !followsComments, let anchorID, let index = comments.firstIndex(where: { $0.id == anchorID }) {
@@ -682,10 +747,15 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
       self.buildPanelContents(); self.setNeedsLayout(); self.layoutIfNeeded()
     }
   }
+  private var commentPanelTitle: String {
+    if isLive { return "コメント" }
+    let count = comments.count.formatted(.number.locale(Locale(identifier: "ja_JP")))
+    return "コメント (\(count))"
+  }
   private func buildPanelContents() {
     stack.arrangedSubviews.forEach { $0.removeFromSuperview() }; scroll.setContentOffset(.zero, animated: false)
     scroll.isHidden = tab == "comments"; commentList.isHidden = tab != "comments"; followButton.isHidden = tab != "comments"
-    panelTitle.text = ["program":"番組情報", "rules":"ルール", "comments":"コメント", "settings":"プレイヤー設定"][tab]
+    panelTitle.text = ["program":"番組情報", "rules":"ルール", "comments":commentPanelTitle, "settings":"プレイヤー設定"][tab]
     if isLive && tab == "rules" { panelTitle.text = "放送局" }
     for (i, button) in categoryButtons.enumerated() {
       let selected = ["general", "comments", "subtitles"][i] == settingsCategory
@@ -893,6 +963,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   @objc func bindCommentSettings(_ overlay: NeoCommentOverlay) { commentOverlay = overlay; if isLive { overlay.followLiveLog(followsComments) }; refreshCommentSettings() }
   @objc func refreshCommentSettings() {
     guard let overlay = commentOverlay else { return }
+    updateCommentButton(enabled: overlay.enabled)
     if !commentToggle.isTracking { commentToggle.isOn = overlay.enabled }
     if !commentSize.isTracking { commentSize.value = Float(overlay.sizeMultiplier) }
     if !commentOpacity.isTracking { commentOpacity.value = overlay.opacity }
@@ -1208,6 +1279,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     let rows: [[String:Any]] = (0..<100).map { ["id":$0,"time":Double($0),"text":"Live row \($0)","postedAt":stamp+Double($0)] }
     chrome.updateCommentPosition(50.5); chrome.setCommentRows(rows,version:1)
     checks["followsLatestLiveComment"] = chrome.lastCommentIndex == 99
+    checks["liveCommentHeaderOmitsCount"] = chrome.panelTitle.text == "コメント"
     let cell = chrome.tableView(chrome.commentList,cellForRowAt:IndexPath(row:50,section:0))
     let content = cell.contentConfiguration as? UIListContentConfiguration
     checks["wallClockDisplayed"] = content?.secondaryText == chrome.liveCommentDate.string(from:Date(timeIntervalSince1970:stamp+50)) && content?.secondaryText?.split(separator:":").count == 3
@@ -1236,6 +1308,14 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     checks["manualUIProtectsLog"] = chrome.comments.count == 550 && !chrome.followsComments
     chrome.followButton.sendActions(for:.touchUpInside)
     checks["returnUITrimsLogAndFollowsTail"] = chrome.comments.count == 500 && chrome.comments.last?.id == 649 && chrome.lastCommentIndex == 499
+    chrome.setPanel(false)
+    let wasEnabled = overlay.enabled
+    chrome.doubleTapCommentButton()
+    let expectedIcon = wasEnabled ? "ChatBubbleOffSymbol" : "ChatBubbleSymbol"
+    checks["commentToggleKeepsPanelClosed"] = overlay.enabled != wasEnabled && !chrome.panelOpen &&
+      chrome.commentButton.image(for: .normal)?.pngData() == NeoIcon.image(expectedIcon).pngData()
+    chrome.doubleTapCommentButton()
+    checks["commentToggleRestoresRendering"] = overlay.enabled == wasEnabled
     overlay.stop()
     chrome.configure(["videoFileType":"ts"])
     chrome.updateSubtitleTracks([["index":0,"name":"ARIB captions","selected":true]])
@@ -1247,6 +1327,34 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     checks["encodedSubtitleKeepsPicker"] = chrome.subtitleButton.accessibilityLabel == "字幕" && chrome.subtitleButton.image(for:.normal)?.pngData() == NeoIcon.image("SubtitlesOutlined").pngData()
     chrome.configure([:]); chrome.updatePlayback(false,current:90,duration:120)
     checks["recordedTimeUnchanged"] = chrome.timeLabel.text == "1:30 / 2:00"
+    var commentPanelRequests = 0
+    chrome.onAction = { action in if action == "comment-list" { commentPanelRequests += 1 } }
+    chrome.setCommentRows([], version: 20)
+    chrome.tapCommentButton()
+    let initialCommentHeader = chrome.panelTitle.text
+    chrome.tapCommentButton()
+    checks["commentTapKeepsListOpen"] = chrome.wantsCommentRows && commentPanelRequests == 1
+    let recordedRows: [[String: Any]] = (0..<1234).map { ["id": $0, "time": Double($0), "text": "Comment"] }
+    chrome.setCommentRows(recordedRows, version: 21)
+    checks["recordedCommentHeaderGroupsThousands"] = initialCommentHeader == "コメント (0)" &&
+      chrome.panelTitle.text == "コメント (1,234)"
+    chrome.setCommentRows(Array(recordedRows.prefix(6)), version: 22)
+    checks["recordedCommentHeaderRefreshes"] = chrome.panelTitle.text == "コメント (6)"
+
+    let referenceButton = UIButton(type: .system)
+    referenceButton.setImage(NeoIcon.image("ChatBubbleOutlineOutlined"), for: .normal)
+    let button = chrome.commentButton
+    checks["commentIconsKeepPlacement"] = [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390)].allSatisfy { size in
+      chrome.frame.size = size
+      chrome.setNeedsLayout(); chrome.layoutIfNeeded()
+      referenceButton.bounds = button.bounds
+      let reference = referenceButton.imageRect(forContentRect: referenceButton.contentRect(forBounds: referenceButton.bounds))
+      return [true, false].allSatisfy { enabled in
+        chrome.updateCommentButton(enabled: enabled)
+        return button.frame == CGRect(x: 80, y: 0, width: 40, height: 44) && reference.size == CGSize(width: 24, height: 24) &&
+          button.imageRect(forContentRect: button.contentRect(forBounds: button.bounds)) == reference
+      }
+    }
     chrome.shutdown(); return checks
   }
   private func runDiagnosticsChecks() -> [String: Bool] {

@@ -43,6 +43,7 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
   private weak var loadedAPI: NeoAPI?
   private var loadedIdentity: (revision: Int, viewer: String, halfWidth: Bool)?
   private var nowTimer: Timer?
+  private var headerMarqueesVisible = false
   private var observers: [NSObjectProtocol] = []
   private weak var panel: NeoGuidePanel?
 
@@ -143,8 +144,16 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     updateNowLine()
   }
 
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    headerMarqueesVisible = true
+    updateHeaderMarquees(scrolling: grid.isDragging || grid.isDecelerating)
+  }
+
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    headerMarqueesVisible = false
+    updateHeaderMarquees(scrolling: true)
     nowTimer?.invalidate(); nowTimer = nil
     panel?.dismiss()
   }
@@ -366,6 +375,7 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     let maxY = max(-inset.top, grid.contentSize.height + inset.bottom - grid.bounds.height)
     grid.setContentOffset(CGPoint(x: min(max(value.x, -inset.left), maxX), y: min(max(value.y, -inset.top), maxY)), animated: false)
     grid.pinOverlays()
+    updateHeaderMarquees(scrolling: grid.isDragging || grid.isDecelerating)
   }
 
   private func scrollToOrigin() {
@@ -412,6 +422,18 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
       grid.timescale.addSubview(hour)
     }
     grid.pinOverlays()
+  }
+
+  /// Only headers currently exposed to the right of the pinned time gutter may
+  /// animate. Disabling animation resets each title to its leading edge.
+  private func updateHeaderMarquees(scrolling: Bool) {
+    let visibleMinX = grid.bounds.minX + grid.contentInset.left
+    let visibleMaxX = grid.bounds.maxX
+    let canAnimate = headerMarqueesVisible && !scrolling && stage == .ready && !grid.isHidden
+    for header in grid.channelStrip.subviews {
+      guard let header = header as? NeoGuideChannelHeader else { continue }
+      header.allowsNameAnimation = canAnimate && header.frame.minX < visibleMaxX && header.frame.maxX > visibleMinX
+    }
   }
 
   private func updateNowLine() {
@@ -521,7 +543,10 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
       top = height
     }
     let gridFrame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
-    if grid.frame != gridFrame { grid.frame = gridFrame }
+    if grid.frame != gridFrame {
+      grid.frame = gridFrame
+      updateHeaderMarquees(scrolling: grid.isDragging || grid.isDecelerating)
+    }
     spinner.center = CGPoint(x: bounds.midX, y: min(200, bounds.midY))
     let messageHeight = message.sizeThatFits(CGSize(width: bounds.width - 32, height: .greatestFiniteMagnitude)).height
     message.frame = CGRect(x: 16, y: 64, width: bounds.width - 32, height: messageHeight)
@@ -565,6 +590,26 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     }
     programDialog.present(program: program, channel: schedule.channel, status: reserves[program.id],
       reservationNotice: notice, api: api)
+  }
+
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    guard scrollView === grid else { return }
+    updateHeaderMarquees(scrolling: true)
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    guard scrollView === grid, !decelerate else { return }
+    updateHeaderMarquees(scrolling: false)
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    guard scrollView === grid else { return }
+    updateHeaderMarquees(scrolling: false)
+  }
+
+  func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+    guard scrollView === grid else { return }
+    updateHeaderMarquees(scrolling: false)
   }
 
   // MARK: Header actions

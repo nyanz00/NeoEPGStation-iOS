@@ -186,6 +186,9 @@ for platform, choice in [('phone', 2), ('phone', -1), ('pad', 2)]:
                     'normalLogHas500', 'manualLogSurvives60Seconds', 'drawingDataStillPruned',
                     'followRestores500', 'newLiveResetsLog', 'manualUIProtectsLog',
                     'returnUITrimsLogAndFollowsTail', 'tsSubtitleFilledWhenSelected',
+                    'liveCommentHeaderOmitsCount', 'commentToggleKeepsPanelClosed', 'commentToggleRestoresRendering',
+                    'commentTapKeepsListOpen', 'recordedCommentHeaderGroupsThousands',
+                    'recordedCommentHeaderRefreshes', 'commentIconsKeepPlacement',
                     'tsSubtitleOutlinedWhenDisabled', 'encodedSubtitleKeepsPicker'}
         required |= {'settingsSevenCategories','categoryDescriptionsRemoved','annictSettingsPopulated','discordEmpty',
                      'engineInViewing','engineRemovedFromGeneral','generalHasAppPreferences','globalNetworkPersists',

@@ -484,6 +484,10 @@ final class NeoOnAirPage: NeoPage, UICollectionViewDataSource, UICollectionViewD
     let marquee = NeoMarqueeTitle(frame:CGRect(x:0,y:0,width:100,height:23)); body.addSubview(marquee)
     marquee.text = String(repeating:"Long program title ",count:5); marquee.layoutIfNeeded()
     checks["overflowingTitleScrolls"] = UIAccessibility.isReduceMotionEnabled || marquee.scrolling
+    marquee.allowsAnimation = false
+    checks["marqueeStopsImmediately"] = !marquee.scrolling
+    marquee.allowsAnimation = true; marquee.layoutIfNeeded()
+    checks["marqueeRestartsFromBeginning"] = UIAccessibility.isReduceMotionEnabled || marquee.smokeOneWay
     marquee.frame.size.width = 3000; marquee.layoutIfNeeded()
     checks["fittingTitleDoesNotScroll"] = !marquee.scrolling
     marquee.removeFromSuperview()

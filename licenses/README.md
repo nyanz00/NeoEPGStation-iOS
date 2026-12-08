@@ -15,3 +15,6 @@ AlphaA is an app-authored path.
 The live station flame and pin paths use the matching Google Material Design
 24px outlined/filled sources in `src/maps/local_fire_department/` and
 `src/content/push_pin/` (same Apache-2.0 license).
+
+The player comment controls use Google's Material Symbols Outlined
+`chat_bubble` and `chat_bubble_off` (24px, regular), under Apache-2.0.

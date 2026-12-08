@@ -268,7 +268,8 @@ final class NeoGuideProgramCell: UICollectionViewCell {
 /// GuideChannelHeader: logo, wave label and the full-width station name.
 final class NeoGuideChannelHeader: UIControl {
   private let logo = NeoThumbnail()
-  private let type = UILabel(), name = UILabel()
+  private let type = UILabel()
+  private let name = NeoMarqueeTitle()
   private let left = CALayer(), right = CALayer()
   private let size: NeoGuideSize
 
@@ -282,7 +283,8 @@ final class NeoGuideChannelHeader: UIControl {
     type.font = .systemFont(ofSize: 12, weight: .bold); type.textColor = palette.headerText; type.textAlignment = .right
     name.text = Self.fullWidth(channel.name)
     name.font = .systemFont(ofSize: CGFloat(size.channelFontsize), weight: .bold); name.textColor = palette.headerText
-    name.lineBreakMode = .byTruncatingTail
+    name.allowsAnimation = false
+    name.isAccessibilityElement = false
     [logo, type, name].forEach { $0.isUserInteractionEnabled = false; addSubview($0) }
     left.backgroundColor = palette.headerBorder.cgColor; right.backgroundColor = palette.headerBorder.cgColor
     layer.addSublayer(left); layer.addSublayer(right)
@@ -310,6 +312,11 @@ final class NeoGuideChannelHeader: UIControl {
     name.frame = CGRect(x: 6, y: 35, width: max(0, width - 12), height: lineHeight)
     left.frame = CGRect(x: 0, y: 0, width: 1, height: bounds.height)
     right.frame = CGRect(x: width - 1, y: 0, width: 1, height: bounds.height)
+  }
+
+  var allowsNameAnimation: Bool {
+    get { name.allowsAnimation }
+    set { name.allowsAnimation = newValue }
   }
 }
 

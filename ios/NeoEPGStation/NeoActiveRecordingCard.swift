@@ -7,6 +7,9 @@ import UIKit
 /// change the row's height or move the table's scroll position.
 final class NeoActiveRecordingCard: UITableViewCell {
   var onMenu: ((UIView) -> Void)?
+  var allowsTitleAnimation = false {
+    didSet { title.allowsAnimation = allowsTitleAnimation }
+  }
 
   private static let verticalPadding: CGFloat = 12
   private static let badgeHeight: CGFloat = 22
@@ -14,7 +17,7 @@ final class NeoActiveRecordingCard: UITableViewCell {
   private let card = UIView()
   private let thumbnail = NeoThumbnail()
   private let body = UIStackView()
-  private let title = NeoStyle.label(size: 15, bold: true)
+  private let title = NeoMarqueeTitle()
   private let channelLabel = NeoStyle.label(size: 12, muted: true)
   private let timeLabel = NeoStyle.label(size: 12, muted: true)
   private let summaryLabel = NeoStyle.label(size: 13)
@@ -77,7 +80,9 @@ final class NeoActiveRecordingCard: UITableViewCell {
       body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -Self.verticalPadding)
     ])
 
-    title.numberOfLines = 1
+    title.font = .systemFont(ofSize: 15, weight: .bold)
+    title.allowsAnimation = false
+    title.heightAnchor.constraint(equalToConstant: title.font.lineHeight).isActive = true
     channelLabel.numberOfLines = 1
     timeLabel.numberOfLines = 1
     summaryLabel.numberOfLines = 1
@@ -192,6 +197,7 @@ final class NeoActiveRecordingCard: UITableViewCell {
     thumbnail.load(nil)
     thumbnail.contentMode = .scaleAspectFill
     title.text = nil
+    allowsTitleAnimation = false
     channelLabel.text = nil
     timeLabel.text = nil
     summaryLabel.text = nil
