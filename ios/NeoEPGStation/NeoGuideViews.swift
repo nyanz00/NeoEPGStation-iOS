@@ -283,7 +283,7 @@ final class NeoGuideChannelHeader: UIControl {
     type.font = .systemFont(ofSize: 12, weight: .bold); type.textColor = palette.headerText; type.textAlignment = .right
     name.text = Self.fullWidth(channel.name)
     name.font = .systemFont(ofSize: CGFloat(size.channelFontsize), weight: .bold); name.textColor = palette.headerText
-    name.pointsPerSecond = 20
+    name.fixedTravelDuration = 4
     name.allowsAnimation = false
     name.isAccessibilityElement = false
     [logo, type, name].forEach { $0.isUserInteractionEnabled = false; addSubview($0) }
