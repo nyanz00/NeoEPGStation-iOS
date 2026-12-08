@@ -7,6 +7,9 @@ final class NeoMarqueeTitle: UIView {
   private static let animationKey = "title.marquee"
   private var measuredSize: CGSize?
   private var activeObserver: NSObjectProtocol?
+  var pointsPerSecond: CGFloat = 28 {
+    didSet { if oldValue != pointsPerSecond { invalidateMarquee() } }
+  }
   private(set) var animationGeneration = 0
   var text: String? {
     get { label.text }
@@ -59,7 +62,7 @@ final class NeoMarqueeTitle: UIView {
     let width = ceil(label.intrinsicContentSize.width)
     label.frame = CGRect(x:0,y:0,width:max(bounds.width,width),height:bounds.height)
     guard allowsAnimation, window != nil, width > bounds.width, bounds.width > 0, !UIAccessibility.isReduceMotionEnabled else { return }
-    let distance = width-bounds.width, travel = Double(distance/28), duration = travel+3
+    let distance = width-bounds.width, travel = Double(distance/pointsPerSecond), duration = travel+3
     let animation = CAKeyframeAnimation(keyPath:"transform.translation.x")
     animation.values = [0,0,-distance,-distance]
     animation.keyTimes = [0,NSNumber(value:1.5/duration),NSNumber(value:(1.5+travel)/duration),1]
