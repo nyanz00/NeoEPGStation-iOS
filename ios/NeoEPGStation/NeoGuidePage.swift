@@ -594,7 +594,13 @@ final class NeoGuidePage: NeoPage, UICollectionViewDataSource, UICollectionViewD
 
   func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
     guard scrollView === grid else { return }
+    grid.updateBounce(beginningDrag: true)
     updateHeaderMarquees(scrolling: true)
+  }
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    guard scrollView === grid else { return }
+    grid.updateBounce(beginningDrag: false)
   }
 
   func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

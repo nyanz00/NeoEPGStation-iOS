@@ -112,6 +112,66 @@ final class NeoGuideCollectionView: UICollectionView, NeoShellSwipePassing {
   let corner = UIView(), channelStrip = UIView(), timescale = UIView(), nowLine = UIView()
   var menuSwipeAvailable: () -> Bool = { false }
 
+  // Only a fresh drag can grant bounce. Moving away from the starting edge
+  // revokes it for the rest of this drag and its deceleration.
+  private enum BounceEdge {
+    case start, end
+
+    static func at(_ offset: CGFloat, from lower: CGFloat, to upper: CGFloat) -> BounceEdge? {
+      guard upper > lower else { return nil }
+      if offset <= lower { return .start }
+      if offset >= upper { return .end }
+      return nil
+    }
+  }
+  private var horizontalEdge: BounceEdge?
+  private var verticalEdge: BounceEdge?
+
+  func updateBounce(beginningDrag: Bool) {
+    guard beginningDrag || horizontalEdge != nil || verticalEdge != nil else { return }
+    let inset = adjustedContentInset
+    let x = BounceEdge.at(contentOffset.x, from: -inset.left,
+      to: contentSize.width + inset.right - bounds.width)
+    let y = BounceEdge.at(contentOffset.y, from: -inset.top,
+      to: contentSize.height + inset.bottom - bounds.height)
+    if beginningDrag {
+      horizontalEdge = x
+      verticalEdge = y
+    } else {
+      if x != horizontalEdge { horizontalEdge = nil }
+      if y != verticalEdge { verticalEdge = nil }
+    }
+    let horizontal = horizontalEdge != nil, vertical = verticalEdge != nil
+    if bouncesHorizontally != horizontal { bouncesHorizontally = horizontal }
+    if bouncesVertically != vertical { bouncesVertically = vertical }
+  }
+
+#if targetEnvironment(simulator)
+  static func smokeEdgeBounce() -> Bool {
+    let layout = NeoGuideLayout()
+    let grid = NeoGuideCollectionView(layout: layout)
+    grid.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+    grid.contentInset = UIEdgeInsets(top: 48, left: 40, bottom: 0, right: 0)
+    layout.update(NeoGuideLayoutData(placements: [], columns: [], columnTallest: [],
+      contentSize: CGSize(width: 920, height: 1440)), columnWidth: 100, hourHeight: 120)
+    grid.layoutIfNeeded()
+    grid.contentSize = layout.collectionViewContentSize
+    func check(_ x: CGFloat, _ y: CGFloat, begin: Bool, horizontal: Bool, vertical: Bool) -> Bool {
+      grid.contentOffset = CGPoint(x: x, y: y)
+      grid.updateBounce(beginningDrag: begin)
+      return grid.bouncesHorizontally == horizontal && grid.bouncesVertically == vertical
+    }
+    return check(100, 100, begin: true, horizontal: false, vertical: false)
+      && check(600, 200, begin: false, horizontal: false, vertical: false)
+      && check(600, 200, begin: true, horizontal: true, vertical: false)
+      && check(600, 960, begin: false, horizontal: true, vertical: false)
+      && check(600, 960, begin: true, horizontal: true, vertical: true)
+      && check(500, 960, begin: false, horizontal: false, vertical: true)
+      && check(-40, -48, begin: false, horizontal: false, vertical: false)
+      && check(-40, -48, begin: true, horizontal: true, vertical: true)
+  }
+#endif
+
   init(layout: NeoGuideLayout) {
     super.init(frame: .zero, collectionViewLayout: layout)
     contentInsetAdjustmentBehavior = .never

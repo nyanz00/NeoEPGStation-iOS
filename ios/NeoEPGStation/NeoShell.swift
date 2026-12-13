@@ -1668,6 +1668,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     if smokeStage == "program-search" {
       Task { [self] in
         var checks = await NeoProgramSearchSmoke.run(shell: self)
+        checks["guideBounceOnlyOnNewDragAtEdge"] = NeoGuideCollectionView.smokeEdgeBounce()
         let searchAPI = api
         let rulesChecks = await NeoRulesSmoke.run(shell: self)
         checks.merge(rulesChecks) { _, new in new }
