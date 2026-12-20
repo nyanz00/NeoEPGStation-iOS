@@ -559,6 +559,99 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
   private var panStart: CGFloat = 0
   private var menuDragging = false
   private var player: UIViewController?
+  private var mini: NeoMiniPlayer?
+  private var miniPlacement = NeoMiniPlayer.Placement()
+  private var miniRevision = 0
+
+  private func enableMiniPlayer(_ controller: NeoPlayerController, api: NeoAPI) {
+    miniPlacement = .init()
+    miniRevision = api.identityRevision
+    controller.onMinimize = { [weak self, weak controller, weak api] route, recordingID in
+      guard let self, let controller, let api, self.api === api, self.player === controller,
+            self.presentedViewController === controller, controller.presentedViewController == nil,
+            !controller.isBeingDismissed, !controller.isBeingPresented, self.mini == nil else { return }
+      let source = controller.inlineVideoFrame
+      let floating = NeoMiniPlayer(placement: self.miniPlacement)
+      controller.onMiniState = { [weak floating] playing, active, possible in
+        floating?.update(playing: playing, systemPiP: active, possible: possible)
+      }
+      controller.enterMiniPlayer()
+      // Nonanimated dismissal skips the swipe-back animator and its teardown.
+      controller.dismiss(animated: false) { [weak self] in
+        guard let self, self.player === controller else { controller.closeMiniPlayer(); return }
+        guard self.api === api, api.identityRevision == self.miniRevision else {
+          controller.closeMiniPlayer()
+          return
+        }
+        self.mini = floating
+        floating.onToggle = { [weak controller] in controller?.toggleMiniPlayback() }
+        floating.onPiP = { [weak controller] in controller?.startMiniPiP() }
+        floating.onClose = { [weak self, weak floating] in
+          guard let self, self.mini === floating else { return }
+          self.stopMiniPlayer()
+        }
+        floating.onExpand = { [weak self] in self?.expandMiniPlayer() }
+        self.addChild(controller)
+        if self.tablet { self.view.addSubview(floating) }
+        else { self.view.insertSubview(floating, belowSubview: self.dim) }
+        self.fitMiniPlayer()
+        floating.attach(controller.view)
+        controller.didMove(toParent: self)
+        floating.shrink(from: source)
+        if let route { self.selectDestination(route, fromSidebar: true) }
+        else if recordingID > 0 { controller.onRecording?(recordingID) }
+      }
+    }
+  }
+
+  private func fitMiniPlayer() {
+    guard let mini else { return }
+    var area = view.bounds.inset(by: view.safeAreaInsets)
+    if !bottom.isHidden { area.size.height = max(0, bottom.frame.minY - area.minY) }
+    mini.fit(in: area.insetBy(dx: 8, dy: 8))
+  }
+
+  private func removeMiniPlayer(_ controller: NeoPlayerController, _ floating: NeoMiniPlayer) {
+    miniPlacement = floating.placement
+    mini = nil
+    controller.onMiniState = nil
+    controller.willMove(toParent: nil)
+    floating.detach()
+    controller.removeFromParent()
+  }
+
+  private func expandMiniPlayer() {
+    guard let mini, let controller = player as? NeoPlayerController, presentedViewController == nil else { return }
+    dismissPopup()
+    view.endEditing(true)
+    let width = view.bounds.width
+    let target = width > view.bounds.height ? view.bounds :
+      CGRect(x: 0, y: view.safeAreaInsets.top, width: width, height: width * 9 / 16)
+    mini.grow(to: target) { [weak self, weak mini] in
+      guard let self, let mini, self.mini === mini, self.player === controller else { return }
+      guard self.presentedViewController == nil else {
+        mini.cancelGrowth()
+        return
+      }
+      self.removeMiniPlayer(controller, mini)
+      controller.leaveMiniPlayer()
+      controller.view.frame = self.view.bounds
+      self.present(controller, animated: false)
+    }
+  }
+
+  private func stopMiniPlayer(then next: (() -> Void)? = nil) {
+    guard let mini, let controller = player as? NeoPlayerController else { return }
+    removeMiniPlayer(controller, mini)
+    // VLC stops asynchronously. Wait until the old player has relinquished
+    // the audio session before creating the replacement, even for live TV.
+    if let next {
+      let closed = controller.onClose
+      controller.onClose = { closed?(); next() }
+    }
+    controller.closeMiniPlayer()
+  }
+
   var tablet: Bool { traitCollection.userInterfaceIdiom == .pad }
   var smokeStage: String {
 #if targetEnvironment(simulator)
@@ -641,6 +734,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     sidebar.contentSafeArea = safe
     sidebar.list.isScrollEnabled = !tablet; sidebar.list.bounces = !tablet
     sidebar.list.alwaysBounceVertical = !tablet
+    fitMiniPlayer()
     bottom.layer.borderColor = NeoStyle.border.cgColor; bottom.layer.borderWidth = 0.5
     popup?.setNeedsLayout()
 #if targetEnvironment(simulator)
@@ -648,6 +742,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
 #endif
   }
   func connect(_ url: URL) {
+    stopMiniPlayer()
     cancelRecordingActions()
     stopReservationFeed(clearCounts: true)
     dismissPopup(); historyReturnSnapshot = nil; historyReturnRevision = nil; api = NeoAPI(base: url); channels = [:]; serverConfig = nil
@@ -688,6 +783,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     if player == nil { account?.restore() }
   }
   func showConnection(message: String? = nil) {
+    stopMiniPlayer()
     cancelRecordingActions()
     stopReservationFeed(clearCounts: true)
     dismissPopup()
@@ -746,6 +842,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
 
   @objc private func reservationAccountChanged(_ note: Notification) {
     guard let api, note.object as? NeoAPI === api else { return }
+    if mini != nil && miniRevision != api.identityRevision { stopMiniPlayer() }
     stopReservationFeed(clearCounts: true)
     synchronizeReservationFeed()
   }
@@ -971,6 +1068,15 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     list.locate(id, page: position.page, userID: position.userId); list.view.setNeedsLayout()
   }
   func play(_ file: NeoVideoFile, recording: NeoRecording, fromBeginning: Bool = false, streaming: Int? = nil, streamSubtitle: Int? = nil, streamComment: Int? = nil, onPrepared: (() -> Void)? = nil) {
+    if mini != nil, let api, api.accountReady {
+      let revision = api.identityRevision
+      stopMiniPlayer { [weak self, weak api] in
+        guard let self, let api, self.api === api, api.identityRevision == revision else { onPrepared?(); return }
+        self.play(file, recording: recording, fromBeginning: fromBeginning, streaming: streaming,
+          streamSubtitle: streamSubtitle, streamComment: streamComment, onPrepared: onPrepared)
+      }
+      return
+    }
     guard player == nil, !preparingPlay, let api else { onPrepared?(); return }
     guard api.accountReady else {
       (active?.topViewController as? NeoPage)?.alert("アクティブユーザーの確認が必要です。設定のアカウントで確認してください。")
@@ -1076,9 +1182,18 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
         catch { self.active?.topViewController.flatMap { $0 as? NeoPage }?.alert(error.localizedDescription) }
       }
     }
+    enableMiniPlayer(controller, api: api)
     present(controller, animated: true)
   }
   func playLive(_ schedule: NeoLiveSchedule, option: NeoLiveOption, options: [NeoLiveOption], schedules: [NeoLiveSchedule], api: NeoAPI) {
+    if mini != nil, self.api === api {
+      let revision = api.identityRevision
+      stopMiniPlayer { [weak self] in
+        guard api.identityRevision == revision else { return }
+        self?.playLive(schedule, option: option, options: options, schedules: schedules, api: api)
+      }
+      return
+    }
     guard player == nil, !preparingPlay, self.api === api else { return }
     var context = schedule.context(base:api.base)
     context["liveType"] = option.type; context["liveMode"] = option.mode; context["liveQuality"] = option.quality
@@ -1090,6 +1205,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     controller.recordingContext = context; controller.modalPresentationStyle = .fullScreen; player = controller
     controller.onClose = { [weak self] in self?.player = nil }
     controller.onNavigate = { [weak self] route in self?.selectDestination(route) }
+    enableMiniPlayer(controller, api: api)
     present(controller,animated:true)
   }
   func showPopup(anchor: UIView, entries: [NeoMenuEntry], appearance: NeoAnchoredMenu.Appearance) {
@@ -1358,6 +1474,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     tablet && tabletExpanded && start.x <= max(24, view.safeAreaInsets.left+24) && canGoBack
   }
   func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    if let mini, touch.view?.isDescendant(of: mini) == true { return false }
     if recognizer === closingPan || recognizer === backdropPan {
       closingScroll = nil
       var candidate = touch.view
@@ -1737,6 +1854,13 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
       }
       return
     }
+    if smokeStage == "mini-player" {
+      Task { [self] in
+        let checks = await runMiniPlayerSmoke()
+        writeIPadSmoke(recorded, checks: checks, retained: retained)
+      }
+      return
+    }
     if smokeStage == "navigation" {
       Task { [self] in
         let checks = await runNavigationTimingSmoke()
@@ -2075,6 +2199,52 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     pageSwipe = nil; swipeAction = nil
     return checks
   }
+  private func runMiniPlayerSmoke() async -> [String: Bool] {
+    guard let api else { return ["miniAPI": false] }
+    var checks = [String: Bool]()
+    func wait(_ condition: () -> Bool) async -> Bool {
+      for _ in 0..<160 {
+        if condition() { return true }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+      }
+      return false
+    }
+    let file = NeoPiPSmoke.directory.appendingPathComponent("player-tap.ts")
+    let controller = NeoPlayerController(url: file, title: "Mini player", username: "", password: "", networkCaching: 100)
+    controller.recordingContext = ["id": 1, "disableHistory": true]
+    controller.modalPresentationStyle = .fullScreen
+    player = controller
+    controller.onClose = { [weak self] in self?.player = nil }
+    enableMiniPlayer(controller, api: api)
+    present(controller, animated: false)
+    func frames() -> Int { (controller.piPSmokeState()["capturedFrames"] as? NSNumber)?.intValue ?? 0 }
+    checks["miniSourcePlaying"] = await wait { frames() > 3 }
+    let initial = frames()
+    let chrome = controller.view.subviews.flatMap { $0.subviews }.compactMap { $0 as? NeoPlayerChrome }.first
+    chrome?.onAction?("navigate:settings")
+    checks["miniNavigation"] = await wait { self.route == "settings" && self.mini != nil && frames() > initial + 3 }
+    guard let floating = mini else { return checks }
+    checks["miniOwnsSameController"] = controller.parent === self && controller.view.isDescendant(of: floating)
+      && presentedViewController == nil && floating.window != nil
+    showRoute("recorded")
+    try? await Task.sleep(nanoseconds: 350_000_000)
+    checks["miniControlsAndDock"] = floating.smokeControls()
+    let small = floating.frame
+    checks["miniVideoAndComments"] = chrome?.videoView.bounds == chrome?.commentViewport.bounds
+      && chrome?.videoView.bounds.width == 640 && chrome?.commentViewport.subviews.isEmpty == false
+    checks["miniSameVideoAfterSwitch"] = controller.view.window != nil && self.player === controller
+    let before = frames()
+    floating.smokeExpand()
+    checks["miniExpanded"] = await wait {
+      self.presentedViewController === controller && self.mini == nil && frames() > before + 3
+    }
+    chrome?.onAction?("minimize")
+    checks["miniPlacement"] = await wait { self.mini?.frame == small }
+    mini?.smokeClose()
+    checks["miniStopped"] = await wait { self.player == nil && self.mini == nil && controller.parent == nil }
+    return checks
+  }
+
   private func runNavigationTimingSmoke() async -> [String:Bool] {
     var checks = [String:Bool]()
     func settle() async {

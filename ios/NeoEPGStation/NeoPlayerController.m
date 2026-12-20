@@ -378,6 +378,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 @property (nonatomic) NSTimeInterval playerRotationDuration;
 @property (nonatomic) CGFloat rotationHandoffDelta;
 @property (nonatomic) NSTimeInterval systemRotationDuration;
+@property (nonatomic) BOOL miniPlayer;
 @property (nonatomic) BOOL dismissingPlayer;
 @property (nonatomic, weak) UIViewController *dismissalPresenter;
 @property (nonatomic, weak) UIWindowScene *dismissalScene;
@@ -458,13 +459,14 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [NeoPlaybackDiagnostics record:@"player.start" fields:@{@"networkCachingMs": @(self.networkCaching)}];
   self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   self.chrome = [[NeoPlayerChrome alloc] initWithTitle:self.mediaTitle];
+  self.chrome.canMinimize = self.onMinimize != nil;
   self.chrome.frame = self.view.bounds; self.chrome.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   self.rotationContainer = [[UIView alloc] initWithFrame:self.view.bounds];
   [self.view addSubview:self.rotationContainer]; [self.rotationContainer addSubview:self.chrome];
   __weak typeof(self) transitionSelf = self;
   self.playerTransition.onCompletion = ^(BOOL completed) {
     transitionSelf.dismissingPlayer = NO;
-    if (completed) { [transitionSelf completePlayerDismissal]; }
+    if (completed && !transitionSelf.miniPlayer) { [transitionSelf completePlayerDismissal]; }
   };
   if (self.recordingContext) { [self.chrome configure:self.recordingContext]; }
   self.movieView = self.chrome.videoView;
@@ -594,7 +596,9 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   self.commentPiP.onChange = ^{ [weakSelf updatePiPState]; };
   [self.commentPiP updateAutomaticPlayback];
 #if TARGET_OS_SIMULATOR
-  if (self.sourceURL.isFileURL && [NSProcessInfo.processInfo.environment[@"NEO_EPG_STORAGE_SMOKE"] isEqualToString:@"1"]) {
+  if (self.sourceURL.isFileURL && [NSProcessInfo.processInfo.environment[@"NEO_EPG_UI_SMOKE"] isEqualToString:@"mini-player"]) {
+    [self.comments loadSmokeComments];
+  } else if (self.sourceURL.isFileURL && [NSProcessInfo.processInfo.environment[@"NEO_EPG_STORAGE_SMOKE"] isEqualToString:@"1"]) {
     [self.comments loadSmokeComments];
     [self.commentPiP beginCompositionSmoke];
   } else
@@ -779,7 +783,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   BOOL wide = size.width > size.height, requestedWide = self.orientationMask == UIInterfaceOrientationMaskLandscapeRight;
   BOOL padLocked = self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
     (self.orientationMask == UIInterfaceOrientationMaskPortrait || self.orientationMask == UIInterfaceOrientationMaskLandscapeRight);
-  BOOL swap = (self.internalOrientation || padLocked) && requestedWide != wide;
+  BOOL swap = !self.miniPlayer && (self.internalOrientation || padLocked) && requestedWide != wide;
   CGSize contentSize = swap ? CGSizeMake(size.height, size.width) : size;
   CGFloat angle = swap ? (requestedWide ? M_PI_2 : -M_PI_2) : 0;
   BOOL changed = self.landscape != (contentSize.width > contentSize.height);
@@ -799,6 +803,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; [self applyPlayerLayout:self.view.bounds.size]; }
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+  if (self.miniPlayer) { return; }
   CGFloat angle = atan2(coordinator.targetTransform.b, coordinator.targetTransform.a);
   BOOL padLocked = self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPad &&
     (self.orientationMask == UIInterfaceOrientationMaskPortrait || self.orientationMask == UIInterfaceOrientationMaskLandscapeRight);
@@ -871,7 +876,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (BOOL)prefersHomeIndicatorAutoHidden { return self.landscape && !self.chrome.controlsVisible; }
 - (void)scheduleControlsHide {
   [self.controlsHideTimer invalidate]; self.controlsHideTimer = nil;
-  if (self.closing || self.playbackEnded || !self.chrome.controlsVisible || !self.chrome.autoHide) { return; }
+  if (self.miniPlayer || self.closing || self.playbackEnded || !self.chrome.controlsVisible || !self.chrome.autoHide) { return; }
   __weak typeof(self) weakSelf = self;
   self.controlsHideTimer = [NSTimer timerWithTimeInterval:2.5 repeats:NO block:^(NSTimer *timer) {
     typeof(self) self = weakSelf;
@@ -1046,6 +1051,13 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     return;
   }
   if (self.dismissingPlayer) { return; }
+  if (self.onMinimize && ([action isEqualToString:@"minimize"] || [action hasPrefix:@"navigate:"] || [action hasPrefix:@"recording:"])) {
+    if (!self.rotatingPlayer && !self.transitionCoordinator && !self.miniPlayer) {
+      self.onMinimize([action hasPrefix:@"navigate:"] ? [action substringFromIndex:9] : nil,
+        [action hasPrefix:@"recording:"] ? [action substringFromIndex:10].integerValue : 0);
+    }
+    return;
+  }
   if ([action isEqualToString:@"toggle-controls"]) { [self toggleControls]; return; }
   if ([action isEqualToString:@"orientation-begin"] || [action hasPrefix:@"orientation:"]) {
     [self.chrome clearTransientNotice];
@@ -2110,6 +2122,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self updateLoadingState];
 }
 - (void)updateControls {
+  [self publishMiniState];
   if ([self isLive]) { [self updateLiveControls]; return; }
   if (self.aether && self.reloading) { [self updateLoadingState]; [self updateNowPlaying]; return; }
   if (self.closing) { return; }
@@ -2520,6 +2533,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self.chrome updatePiP:self.pipActive];
   if (self.comments.coveredByPiP != self.pipActive) { self.comments.coveredByPiP = self.pipActive; }
   self.pipButton.enabled = self.frameTapInstalled && self.commentPiP.possible;
+  [self publishMiniState];
   if (!self.frameTapInstalled) { self.commentLabel.text = @"PiP · VLCの映像出力を取得できません。"; }
 }
 - (void)startPiP {
@@ -4123,6 +4137,35 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (BOOL)isMediaSeekable { return self.transportSeekable; }
 - (BOOL)isMediaPlaying { return self.transportPlaying; }
 
+- (CGRect)inlineVideoFrame {
+  return [self.movieView convertRect:self.movieView.bounds toView:self.view];
+}
+- (void)publishMiniState {
+  if (self.miniPlayer && self.onMiniState && !self.closing) {
+    self.onMiniState(self.wantsPlayback, self.pipActive, self.pipButton.enabled);
+  }
+}
+- (void)enterMiniPlayer {
+  self.miniPlayer = YES;
+  ++self.orientationRequestGeneration;
+  [self.controlsHideTimer invalidate];
+  self.chrome.miniature = YES;
+  [self publishMiniState];
+}
+- (void)leaveMiniPlayer {
+  self.miniPlayer = NO;
+  self.chrome.miniature = NO;
+  [self.view setNeedsLayout];
+  [self showControls];
+}
+- (void)toggleMiniPlayback { [self togglePlayback]; [self publishMiniState]; }
+- (void)startMiniPiP { [self startPiP]; }
+- (void)closeMiniPlayer {
+  if (!self.miniPlayer || self.closing) { return; }
+  self.onMiniState = nil;
+  [NeoVLCFrameTap bindFrameArrival:self.movieView handler:nil];
+  [self completePlayerDismissal];
+}
 - (void)closePlayer {
   [self.gopRun cancel:@"user-closed"];
   [NeoVLCFrameTap bindFrameArrival:self.movieView handler:nil];

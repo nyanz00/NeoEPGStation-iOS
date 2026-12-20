@@ -84,6 +84,24 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   private let videoDoubleTap = UITapGestureRecognizer()
   private let navigationPan = UIPanGestureRecognizer()
   private let orientationPan = UIPanGestureRecognizer()
+  private let minimizePan = UIPanGestureRecognizer()
+  private let minimizeButton = UIButton(type: .system)
+  @objc var canMinimize = false { didSet { minimizePan.isEnabled = canMinimize; setNeedsLayout() } }
+  @objc var miniature = false {
+    didSet {
+      if miniature {
+        finishOrientationTransition()
+        if drawerOpen { setDrawer(false) }
+        if videoZoom > 1 { videoZoom = 1; videoOffset = .zero; onZoom?(1) }
+        [videoView, commentViewport, pipCover].forEach(bringSubviewToFront)
+      } else {
+        for (index, item) in [videoView, commentViewport, pipCover].enumerated() {
+          insertSubview(item, at: index)
+        }
+      }
+      setNeedsLayout()
+    }
+  }
   private let zoomPinch = UIPinchGestureRecognizer()
   private let zoomPan = UIPanGestureRecognizer()
   private let zoomBadge = NeoStyle.label(size: 15)
@@ -219,6 +237,12 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
       guard let self else { return }; self.onAction?("interaction")
       if self.isLive { self.onAction?("live-edge") } else { self.remainingTime.toggle(); self.updateTime() }
     }, for: .touchUpInside)
+    leftHeader.addSubview(minimizeButton)
+    configure(minimizeButton, symbol: "chevron.down", label: "ミニプレイヤーに縮小", action: "minimize")
+    minimizeButton.setImage(fittedSymbol("chevron.down"), for: .normal)
+    minimizePan.addTarget(self, action: #selector(dragToMinimize))
+    minimizePan.delegate = self; minimizePan.maximumNumberOfTouches = 1; minimizePan.isEnabled = false
+    addGestureRecognizer(minimizePan)
     configure(menuButton, icon: "Menu", label: "サイドメニュー", action: "menu")
     configure(backButton, icon: "ArrowBack", label: "録画詳細へ戻る", action: "back")
     configure(infoButton, icon: "InfoOutlined", label: "番組情報", action: "program")
@@ -462,6 +486,12 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   }
   override func layoutSubviews() {
     super.layoutSubviews()
+    if miniature {
+      videoView.frame = bounds; normalVideoFrame = bounds
+      commentViewport.frame = bounds; pipCover.frame = bounds
+      onVideoLayout?()
+      return
+    }
     // Layout uses untransformed geometry; the finger preview is reapplied below.
     orientationViews.forEach { $0.transform = .identity }
     let wide = isWide, safe = safeAreaInsets
@@ -481,11 +511,15 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
       width: max(0, videoWidth - safe.left - rightInset - 8), height: 44)
     let rightWidth: CGFloat = 160
     rightHeader.frame = CGRect(x: max(0, header.bounds.width - rightWidth), y: 0, width: rightWidth, height: 44)
-    leftHeader.frame = CGRect(x: 0, y: 0, width: wide ? max(0, header.bounds.width - rightWidth - 4) : 80, height: 44)
+    leftHeader.frame = CGRect(x: 0, y: 0, width: wide ? max(0, header.bounds.width - rightWidth - 4) : min(canMinimize ? 120 : 80, max(80, header.bounds.width - rightWidth)), height: 44)
     menuButton.frame = CGRect(x: 0, y: 0, width: 40, height: 44); backButton.frame = CGRect(x: 40, y: 0, width: 40, height: 44)
-    [logo, channel, title].forEach { $0.isHidden = !wide }
-    logo.frame = CGRect(x: 84, y: 6, width: 42, height: 32)
-    let labelX: CGFloat = logo.image == nil ? 84 : 132
+    let showMini = canMinimize && leftHeader.bounds.width >= 120
+    minimizeButton.isHidden = !showMini
+    minimizeButton.frame = CGRect(x: 80, y: 0, width: 40, height: 44)
+    let leading: CGFloat = showMini ? 124 : 84
+    [logo, channel, title].forEach { $0.isHidden = !wide || leftHeader.bounds.width < leading + 48 }
+    logo.frame = CGRect(x: leading, y: 6, width: 42, height: 32)
+    let labelX: CGFloat = logo.image == nil ? leading : leading + 48
     channel.frame = CGRect(x: labelX, y: 5, width: max(0, leftHeader.bounds.width - labelX - 4), height: 14)
     title.frame = CGRect(x: labelX, y: 19, width: channel.bounds.width, height: 22)
     for (index, button) in [infoButton, pipButton, commentButton, settingsButton].enumerated() {
@@ -616,7 +650,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     if gesture === videoTap || gesture === videoDoubleTap {
       return !pipShowing && acceptsVideoTap(touch.location(in: self), target: touch.view, includeLetterbox: true)
     }
-    if gesture === orientationPan { return !pipShowing && acceptsVideoTap(touch.location(in: self), target: touch.view) }
+    if gesture === orientationPan || gesture === minimizePan { return !pipShowing && acceptsVideoTap(touch.location(in: self), target: touch.view) }
     guard gesture === navigationPan else { return true }
     navigationStart = touch.location(in: self); navigationScroll = nil
     var candidate = touch.view
@@ -1132,6 +1166,9 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     if gesture === zoomPan { return videoZoom > 1 && !interactionOpen && !pipShowing }
     guard let pan = gesture as? UIPanGestureRecognizer else { return true }
     let v = pan.velocity(in: self)
+    if gesture === minimizePan {
+      return canMinimize && !isWide && videoZoom == 1 && !interactionOpen && !pipShowing && v.y > abs(v.x) * 1.2
+    }
     if gesture === orientationPan { return orientationDirection(v) }
     if gesture === navigationPan { navigationAction = navigationTarget(start: navigationStart, velocity: v); return navigationAction != nil }
     return v.x < 0 && abs(v.x) >= abs(v.y)
@@ -1163,6 +1200,23 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
       clampVideoOffset(); onZoom?(videoZoom)
     }
     if [.ended, .cancelled, .failed].contains(state) { zoomDragging = false; onAction?("interaction") }
+  }
+  @objc private func dragToMinimize(_ pan: UIPanGestureRecognizer) {
+    let distance = max(0, pan.translation(in: self).y)
+    let preview = [videoView, commentViewport, videoDim, header, controls, centerControls, loadingButton, displayedStatus]
+    if pan.state == .changed || pan.state == .began {
+      if pan.state == .began { insertSubview(panel, belowSubview: videoView) }
+      let offset = min(distance, max(0, bounds.height - normalVideoFrame.maxY))
+      preview.forEach { $0.transform = CGAffineTransform(translationX: 0, y: offset) }
+      return
+    }
+    if pan.state == .ended && (distance > 60 || (distance > 10 && pan.velocity(in: self).y > 500)) {
+      onAction?("minimize")
+    }
+    UIView.animate(withDuration: miniature || UIAccessibility.isReduceMotionEnabled ? 0 : 0.18) {
+      preview.forEach { $0.transform = .identity }
+    }
+    insertSubview(panel, aboveSubview: centerControls)
   }
   @objc private func dragOrientation(_ gesture: UIPanGestureRecognizer) {
     updateOrientation(state: gesture.state, translation: gesture.translation(in: self).y,

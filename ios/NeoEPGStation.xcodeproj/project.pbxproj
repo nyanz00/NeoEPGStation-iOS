@@ -91,6 +91,7 @@
     BDEF00000000000000000012 /* NeoMediaByteClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEF00000000000000000012; };
     BDEF00000000000000000011 /* NeoCommentLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEF00000000000000000011; };
     BDEF00000000000000000010 /* NeoPlayerChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEF00000000000000000010; };
+    BDEF00000000000000000F01 /* NeoMiniPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEF00000000000000000F01; };
     BDEF00000000000000000008 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB81A68108700A75B9A; };
     BABC00000000000000000006 /* NeoCommentPiP.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABC00000000000000000006; };
     BABC00000000000000000007 /* NeoVLCFrameTap.m in Sources */ = {isa = PBXBuildFile; fileRef = AABC00000000000000000007; };
@@ -207,6 +208,7 @@
     ADEF00000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NeoMediaByteClock.swift; path = NeoEPGStation/NeoMediaByteClock.swift; sourceTree = "<group>"; };
     ADEF00000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NeoCommentLayout.swift; path = NeoEPGStation/NeoCommentLayout.swift; sourceTree = "<group>"; };
     ADEF00000000000000000010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NeoPlayerChrome.swift; path = NeoEPGStation/NeoPlayerChrome.swift; sourceTree = "<group>"; };
+    ADEF00000000000000000F01 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NeoMiniPlayer.swift; path = NeoEPGStation/NeoMiniPlayer.swift; sourceTree = "<group>"; };
     AABC00000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NeoCommentPiP.swift; path = NeoEPGStation/NeoCommentPiP.swift; sourceTree = "<group>"; };
     AABC00000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = NeoVLCFrameTap.m; path = NeoEPGStation/NeoVLCFrameTap.m; sourceTree = "<group>"; };
     AABC00000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = NeoVLCFrameTap.h; path = NeoEPGStation/NeoVLCFrameTap.h; sourceTree = "<group>"; };
@@ -355,6 +357,7 @@
         ADEF00000000000000000007,
         ADEF00000000000000000008,
         ADEF00000000000000000010,
+        ADEF00000000000000000F01,
         ADEF00000000000000000015,
                 ADEF00000000000000000019,
         ADEF00000000000000000016,
@@ -629,6 +632,7 @@
         BDEF00000000000000000028,
         BDEF00000000000000000027,
         BDEF00000000000000000010,
+        BDEF00000000000000000F01,
         BDEF00000000000000000015,
                 BDEF00000000000000000019,
         BDEF00000000000000000016,

@@ -5,6 +5,14 @@ NS_ASSUME_NONNULL_BEGIN
 @class NeoAnnictPlayback;
 // Objective-C adapter keeps VLCKit's drawable/PiP protocols at the native boundary.
 @interface NeoPlayerController : UIViewController
+@property (nonatomic, copy, nullable) void (^onMinimize)(NSString * _Nullable route, NSInteger recordingID);
+@property (nonatomic, copy, nullable) void (^onMiniState)(BOOL playing, BOOL pipActive, BOOL pipPossible);
+@property (nonatomic, readonly) CGRect inlineVideoFrame;
+- (void)enterMiniPlayer;
+- (void)leaveMiniPlayer;
+- (void)closeMiniPlayer;
+- (void)toggleMiniPlayback;
+- (void)startMiniPiP;
 @property (nonatomic, copy, nullable) void (^onClose)(void);
 @property (nonatomic, copy, nullable) void (^onNavigate)(NSString *route);
 @property (nonatomic, copy, nullable) void (^onRecording)(NSInteger recordingID);

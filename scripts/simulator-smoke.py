@@ -17,6 +17,8 @@ def capture_ui(udid, stage, prefix, terminate_existing=True, failures=None):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
     ui_container = Path(run('xcrun', 'simctl', 'get_app_container', udid, 'io.github.nyanz00.NeoEPGStation', 'data'))
     (ui_container / 'Documents').mkdir(exist_ok=True)
+    if stage == 'mini-player':
+        shutil.copyfile('tests/fixtures/player-tap.ts', ui_container / 'Documents/player-tap.ts')
     marker = ui_container / f'Documents/ui-{stage}-smoke.json'
     marker.unlink(missing_ok=True)
     os.environ['SIMCTL_CHILD_NEO_EPG_UI_SMOKE'] = stage
@@ -183,6 +185,8 @@ if focused_stage is not None:
     failures = []
     if not only_pad:
         capture_ui(device['udid'], focused_stage, 'ui-iphone', failures=failures)
+        if focused_stage == 'navigation':
+            capture_ui(device['udid'], 'mini-player', 'ui-iphone', failures=failures)
         if '--navigation-after' in sys.argv and focused_stage == 'recording-features':
             capture_ui(device['udid'], 'navigation', 'ui-iphone', failures=failures)
         run('xcrun', 'simctl', 'shutdown', device['udid'], timeout=90)
@@ -201,6 +205,8 @@ if focused_stage is not None:
     # stall while SpringBoard is still settling; there is nothing to stop.
     # Later scenarios on this device still terminate the preceding process.
     capture_ui(pad['udid'], focused_stage, 'ui-ipad', terminate_existing=not pad_was_shutdown, failures=failures)
+    if focused_stage == 'navigation':
+        capture_ui(pad['udid'], 'mini-player', 'ui-ipad', failures=failures)
     if '--navigation-after' in sys.argv and focused_stage == 'recording-features':
         capture_ui(pad['udid'], 'navigation', 'ui-ipad', failures=failures)
     if failures:
