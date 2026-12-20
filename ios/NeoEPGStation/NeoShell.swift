@@ -563,7 +563,39 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
   private var miniPlacement = NeoMiniPlayer.Placement()
   private var miniRevision = 0
 
-  private func enableMiniPlayer(_ controller: NeoPlayerController, api: NeoAPI) {
+  // Prepare the actual navigation stack behind the full-screen presentation.
+  // The back button and interactive dismissal then reveal the same destination.
+  private func playbackReturn(recording: NeoRecording?) -> () -> Void {
+    guard let recording else {
+      return { [weak self] in self?.selectDestination("onair") }
+    }
+    let source = route, stack = active?.viewControllers ?? []
+    let detail = stack.last as? NeoDetailPage
+    let previous = stack.dropLast().last
+    let restoreList = (previous as? NeoRecordedPage)?.playbackReturn(for: recording.id)
+    return { [weak self] in
+      guard let self else { return }
+      if let detail, restoreList != nil || previous is NeoHistoryPage || previous is NeoActiveRecordingsPage {
+        self.showRoute(source)
+        guard self.route == source, let nav = self.active else { return }
+        let target = detail.recordingDeleted ? Array(stack.dropLast()) : stack
+        if nav.viewControllers != target { nav.setViewControllers(target, animated: false) }
+        if !detail.recordingDeleted { restoreList?() }
+      } else {
+        // A related recording can have a different detail page as its parent.
+        self.showRoute("recorded")
+        guard self.route == "recorded", let nav = self.active,
+              let list = nav.viewControllers.first as? NeoRecordedPage else { return }
+        if detail?.recordingDeleted == true { nav.popToRootViewController(animated: false); return }
+        nav.setViewControllers([list, NeoDetailPage(item: recording, shell: self)], animated: false)
+        list.loadViewIfNeeded()
+        list.playbackReturn(for: recording.id)()
+      }
+    }
+  }
+
+  private func enableMiniPlayer(_ controller: NeoPlayerController, api: NeoAPI, recording: NeoRecording?) {
+    let restore = playbackReturn(recording: recording)
     miniPlacement = .init()
     miniRevision = api.identityRevision
     controller.onMinimize = { [weak self, weak controller, weak api] route, recordingID in
@@ -590,7 +622,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
           guard let self, self.mini === floating else { return }
           self.stopMiniPlayer()
         }
-        floating.onExpand = { [weak self] in self?.expandMiniPlayer() }
+        floating.onExpand = { [weak self] in self?.expandMiniPlayer(restore: restore) }
         self.addChild(controller)
         if self.tablet { self.view.addSubview(floating) }
         else { self.view.insertSubview(floating, belowSubview: self.dim) }
@@ -620,7 +652,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     controller.removeFromParent()
   }
 
-  private func expandMiniPlayer() {
+  private func expandMiniPlayer(restore: @escaping () -> Void) {
     guard let mini, let controller = player as? NeoPlayerController, presentedViewController == nil else { return }
     dismissPopup()
     view.endEditing(true)
@@ -636,7 +668,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
       self.removeMiniPlayer(controller, mini)
       controller.leaveMiniPlayer()
       controller.view.frame = self.view.bounds
-      self.present(controller, animated: false)
+      self.present(controller, animated: false, completion: restore)
     }
   }
 
@@ -1182,7 +1214,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
         catch { self.active?.topViewController.flatMap { $0 as? NeoPage }?.alert(error.localizedDescription) }
       }
     }
-    enableMiniPlayer(controller, api: api)
+    enableMiniPlayer(controller, api: api, recording: recording)
     present(controller, animated: true)
   }
   func playLive(_ schedule: NeoLiveSchedule, option: NeoLiveOption, options: [NeoLiveOption], schedules: [NeoLiveSchedule], api: NeoAPI) {
@@ -1205,7 +1237,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     controller.recordingContext = context; controller.modalPresentationStyle = .fullScreen; player = controller
     controller.onClose = { [weak self] in self?.player = nil }
     controller.onNavigate = { [weak self] route in self?.selectDestination(route) }
-    enableMiniPlayer(controller, api: api)
+    enableMiniPlayer(controller, api: api, recording: nil)
     present(controller,animated:true)
   }
   func showPopup(anchor: UIView, entries: [NeoMenuEntry], appearance: NeoAnchoredMenu.Appearance) {
@@ -2209,13 +2241,22 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
       }
       return false
     }
+    guard let nav = active, let list = nav.topViewController as? NeoRecordedPage else { return ["miniList": false] }
+    let item = NeoRecordedPage.fixtures.records[0]
+    checks["miniListReady"] = await wait { list.smokeLoadSettled }
+    list.smokeSelectPage(3)
+    checks["miniSourcePage"] = await wait { list.smokeLoadSettled && list.smokeCurrentPage == 3 }
+    let detail = NeoDetailPage(item: item, shell: self)
+    list.rememberDetail(item.id)
+    nav.pushViewController(detail, animated: false)
+    view.layoutIfNeeded()
     let file = NeoPiPSmoke.directory.appendingPathComponent("player-tap.ts")
     let controller = NeoPlayerController(url: file, title: "Mini player", username: "", password: "", networkCaching: 100)
     controller.recordingContext = ["id": 1, "disableHistory": true]
     controller.modalPresentationStyle = .fullScreen
     player = controller
     controller.onClose = { [weak self] in self?.player = nil }
-    enableMiniPlayer(controller, api: api)
+    enableMiniPlayer(controller, api: api, recording: item)
     present(controller, animated: false)
     func frames() -> Int { (controller.piPSmokeState()["capturedFrames"] as? NSNumber)?.intValue ?? 0 }
     checks["miniSourcePlaying"] = await wait { frames() > 3 }
@@ -2226,7 +2267,12 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     guard let floating = mini else { return checks }
     checks["miniOwnsSameController"] = controller.parent === self && controller.view.isDescendant(of: floating)
       && presentedViewController == nil && floating.window != nil
-    showRoute("recorded")
+    selectDestination("recorded")
+    list.returnToFirstPage()
+    checks["miniBrowseAnotherPage"] = await wait {
+      nav.topViewController === list && list.smokeLoadSettled && list.smokeCurrentPage == 1
+    }
+    showRoute("settings")
     try? await Task.sleep(nanoseconds: 350_000_000)
     checks["miniControlsAndDock"] = floating.smokeControls()
     let small = floating.frame
@@ -2238,10 +2284,21 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
     checks["miniExpanded"] = await wait {
       self.presentedViewController === controller && self.mini == nil && frames() > before + 3
     }
+    checks["miniRestoresDetail"] = await wait {
+      self.route == "recorded" && self.active?.topViewController === detail
+        && list.smokeLoadSettled && list.smokeCurrentPage == 3
+    }
     chrome?.onAction?("minimize")
     checks["miniPlacement"] = await wait { self.mini?.frame == small }
+    showRoute("settings")
     mini?.smokeClose()
     checks["miniStopped"] = await wait { self.player == nil && self.mini == nil && controller.parent == nil }
+    checks["miniCloseKeepsRoute"] = route == "settings"
+    showRoute("recorded")
+    goBack()
+    checks["miniBackToSourceList"] = await wait {
+      self.active?.topViewController === list && nav.transitionCoordinator == nil && list.smokeCurrentPage == 3
+    }
     return checks
   }
 

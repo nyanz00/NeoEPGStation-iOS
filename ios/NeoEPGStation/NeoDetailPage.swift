@@ -10,6 +10,7 @@ final class NeoDetailPage: NeoPage {
 #endif
   }
   private var item: NeoRecording
+  private(set) var recordingDeleted = false
   private let scroll = UIScrollView(), stack = UIStackView(), thumbnail = NeoThumbnail()
   private let loading = UIActivityIndicatorView(style: .medium)
   private var wide = false
@@ -60,6 +61,7 @@ final class NeoDetailPage: NeoPage {
     recordingObserver = NotificationCenter.default.addObserver(forName:.neoRecordedChanged,object:nil,queue:.main) { [weak self] note in
       guard let self, let api = note.object as? NeoAPI, self.shell?.api === api, note.userInfo?["recordingID"] as? Int == self.item.id else { return }
       if note.userInfo?["deleted"] as? Bool == true {
+        self.recordingDeleted = true
         guard let nav = self.navigationController else { return }
         if nav.topViewController === self { nav.popViewController(animated:self.viewIfLoaded?.window != nil) }
         else { nav.setViewControllers(nav.viewControllers.filter { $0 !== self },animated:false) }

@@ -330,6 +330,30 @@ final class NeoRecordedPage: NeoPage, UICollectionViewDataSource, UICollectionVi
     if identityReloadNeeded { identityReloadNeeded = false; reload(targetPage:page) }
     else if mutationReloadNeeded { mutationReloadNeeded = false; reload(targetPage:page,preserveOffset:true) }
   }
+  // The same list can be paged or filtered while its player floats above it.
+  func playbackReturn(for id: Int) -> () -> Void {
+    let original = NeoRecordingQuery(page: page, keyword: keyword, reverse: reverse,
+      userID: locatedUserID, filters: filters, limit: pageLength)
+    let offset = returnOffset ?? collection.contentOffset
+    let explicit = userFilterExplicit, history = pageHistory
+    return { [weak self] in
+      guard let self else { return }
+      cancelPageHistoryInteraction()
+      if editMode { setEditMode(false) }
+      let changed = page != original.page || requestedPage != original.page || filters != original.filters
+        || reverse != original.reverse || locatedUserID != original.userID || pageLength != original.limit
+      filters = original.filters; reverse = original.reverse
+      locatedUserID = original.userID; userFilterExplicit = explicit; updateUserMenu()
+      focusedRecordingID = nil
+      returnRecordingID = id; returnOffset = offset
+      if changed || mutationReloadNeeded || !records.contains(where: { $0.id == id }) {
+        mutationReloadNeeded = false
+        reload(targetPage: original.page, historyOffset: Double(offset.y), playbackID: id)
+      }
+      pageHistory = history
+    }
+  }
+
   func rememberDetail(_ id: Int) { returnRecordingID = id; returnOffset = collection.contentOffset; clearHighlight() }
   private func showHighlight(_ id: Int) {
     clearHighlight(); guard shell?.api?.highlightRecorded == true else { return }
@@ -387,7 +411,7 @@ final class NeoRecordedPage: NeoPage, UICollectionViewDataSource, UICollectionVi
   }
   @objc private func refreshList() { cache.removeAll(); cacheOrder.removeAll(); reload() }
   private func reload(targetPage: Int? = nil, preserveOffset: Bool = false,
-    recordVisit: Bool = false, historyDestination: Int? = nil, historyOffset: Double? = nil) {
+    recordVisit: Bool = false, historyDestination: Int? = nil, historyOffset: Double? = nil, playbackID: Int? = nil) {
     if historyDestination == nil { cancelHistorySwipe() }
     task?.cancel(); loadGeneration += 1; let attempt = loadGeneration
     spinner.startAnimating(); message.text = nil
@@ -435,6 +459,16 @@ final class NeoRecordedPage: NeoPage, UICollectionViewDataSource, UICollectionVi
           if self.cacheOrder.count > 12 { self.cache.removeValue(forKey: self.cacheOrder.removeFirst()) }
         }
         try Task.checkCancellation()
+        if let playbackID, let api, !result.records.contains(where: { $0.id == playbackID }) {
+          // The recording may have moved to another page since playback began.
+          let position = try? await api.listPosition(playbackID)
+          guard !Task.isCancelled, self.loadGeneration == attempt, self.shell?.api === api,
+                api.identityRevision == revision else { return }
+          if let position {
+            self.locate(playbackID, page: position.page, userID: position.userId)
+            return
+          }
+        }
         let lastPage = max(1, Int(ceil(Double(result.total) / Double(limit))))
         if requestedPage > lastPage {
           self.reload(targetPage:lastPage,preserveOffset:preserveOffset,recordVisit:recordVisit,historyDestination:historyDestination,historyOffset:historyOffset); return
