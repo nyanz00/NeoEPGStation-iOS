@@ -197,6 +197,10 @@ for platform, choice in [('phone', 2), ('phone', -1), ('pad', 2)]:
         required |= {'generalFirstAboutLast','priorityUIAddsAndSavesBeyondThree','priorityUIRemovesAndRenumbers',
                      'globalVisibilityReachesPlayer','playerVisibilityReachesGlobal','outlinedSelectKeepsNativeMenu',
                      'aboutUsesInstalledVersionAndBuild','licensesBundledAndReadable'}
+        required |= {'noticeExpiresAtThreeSeconds', 'diagnosticsNeverPromotedByText', 'retryDoesNotExtendNotice',
+                     'noRepeatAfterExpiry', 'independentNoticeSources', 'noticeAfterRecovery',
+                     'failureOverridesNoticeAndLoading', 'loadingAfterRetry', 'connectionRecoveryVisible',
+                     'queuedNoticeAfterRecovery'}
         required |= {'padTraitApplied', 'padCloseAtRight'} if platform == 'pad' else {'phoneClosePreserved'}
         irrelevant = {'phoneClosePreserved'} if platform == 'pad' else {'padTraitApplied', 'padCloseAtRight'}
         result['notApplicableToDevice'] = sorted(irrelevant)

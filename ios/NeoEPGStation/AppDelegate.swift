@@ -58,8 +58,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
       NeoCommentOverlay.waitBeforePlayback = true; NeoCommentPreference.save("Comments A")
       UserDefaults.standard.set(true,forKey:"player.comments.enabled")
       let choice = Int(ProcessInfo.processInfo.environment["NEO_EPG_FEEDBACK_CHOICE"] ?? "2") ?? 2
-      DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {
-        var panelChecks = NeoPlayerChrome.runFeedbackChecks(); panelChecks.merge(NeoCommentOverlay.runLiveLogChecks(),uniquingKeysWith: { _,new in new })
+      NeoPlayerChrome.checkNoticeExpiry { expired in
+        var panelChecks = NeoPlayerChrome.runFeedbackChecks()
+        panelChecks["noticeExpiresAtThreeSeconds"] = expired
+        panelChecks.merge(NeoCommentOverlay.runLiveLogChecks(),uniquingKeysWith: { _,new in new })
         if let shell = host as? NeoShell { panelChecks.merge(shell.runViewingSettingsProbe(base:URL(string:raw)!),uniquingKeysWith: { _,new in new }) }
         let preferenceKeys = ["watch.encoder","watch.hevc","watch.bufferedStart","watch.subtitleKeywords"]
         let originalPreferences = preferenceKeys.map { UserDefaults.standard.object(forKey:$0) }

@@ -1354,6 +1354,19 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   deinit { task?.cancel(); relatedTask?.cancel(); logoTask?.cancel() }
 
 #if targetEnvironment(simulator)
+  static func checkNoticeExpiry(_ completion: @escaping (Bool) -> Void) {
+    let ui = NeoPlayerChrome(title: "Notice expiry fixture")
+    ui.updateIssue("annict", message: "Annictへ自動記録できませんでした。")
+    DispatchQueue.main.asyncAfter(deadline: .now()+2.7) {
+      let stillVisible = ui.transientNoticeVisible
+      ui.updateIssue("annict", message: "Annictへ自動記録できませんでした。")
+      DispatchQueue.main.asyncAfter(deadline: .now()+0.6) {
+        let expired = !ui.transientNoticeVisible
+        ui.shutdown()
+        completion(stillVisible && expired)
+      }
+    }
+  }
   @objc static func runFeedbackChecks() -> [String:Bool] {
     let host = UIViewController(), child = UIViewController(), chrome = NeoPlayerChrome(title:"Feedback fixture")
     host.addChild(child); host.view.addSubview(child.view); child.didMove(toParent:host); child.view.addSubview(chrome)
@@ -1447,6 +1460,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
           button.imageRect(forContentRect: button.contentRect(forBounds: button.bounds)) == reference
       }
     }
+    checks.merge(notificationChecks()) { _, new in new }
     chrome.shutdown(); return checks
   }
   private func runDiagnosticsChecks() -> [String: Bool] {
