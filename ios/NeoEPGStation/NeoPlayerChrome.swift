@@ -61,6 +61,10 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   private let displayedStatus = NeoStyle.label(size: 12)
   private let transientNotice = NeoStyle.label(size: 12)
   private var noticeExpiry: DispatchWorkItem?
+  private var activeIssues = Set<String>()
+  private var pendingNotices: [(source: String, message: String)] = []
+  private var playbackFailure: String?
+  private var recoveryMessage: String?
   private var bufferProgress: Float?
   private var loadingMessage: String?
   private let loadingButton = UIButton(type: .custom)
@@ -614,10 +618,31 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     pipCover.isHidden = !active
     centerControls.isHidden = active
   }
+  // Sources signal recovery explicitly. Expiry only dismisses the UI.
+  @objc(updateIssue:message:) func updateIssue(_ source: String, message: String?) {
+    guard let message, !message.isEmpty else {
+      if activeIssues.remove(source) != nil { pendingNotices.removeAll { $0.source == source } }
+      return
+    }
+    guard activeIssues.insert(source).inserted else { return }
+    pendingNotices.append((source, message))
+    presentNextNotice()
+  }
+  private func presentNextNotice() {
+    guard noticeExpiry == nil, !pendingNotices.isEmpty, displayedStatus.isHidden,
+          !pipShowing, !orientationDragging, !orientationPending else { return }
+    showTransientNotice(pendingNotices.removeFirst().message)
+  }
   @objc func showTransientNotice(_ text: String) {
-    clearTransientNotice(); transientNotice.text = text; transientNotice.isHidden = false; setNeedsLayout()
-    let expiry = DispatchWorkItem { [weak self] in self?.transientNotice.isHidden = true }
-    noticeExpiry = expiry; DispatchQueue.main.asyncAfter(deadline: .now()+2.5, execute: expiry)
+    guard playbackFailure == nil else { return }
+    clearTransientNotice(); transientNotice.text = text
+    transientNotice.isHidden = pipShowing || !displayedStatus.isHidden
+    setNeedsLayout()
+    let expiry = DispatchWorkItem { [weak self] in
+      self?.clearTransientNotice()
+      self?.presentNextNotice()
+    }
+    noticeExpiry = expiry; DispatchQueue.main.asyncAfter(deadline: .now()+3, execute: expiry)
   }
   @objc func clearTransientNotice() { noticeExpiry?.cancel(); noticeExpiry = nil; transientNotice.isHidden = true; transientNotice.text = nil }
   @objc var interactionOpen: Bool { drawerOpen || drawerDragging || navigationAction != nil || popup != nil || orientationDragging || orientationPending || pinching || zoomDragging }
@@ -687,21 +712,34 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     loadingMessage = message?.isEmpty == false ? message : nil
     updateDiagnostics()
   }
+  @objc func updatePlaybackFailure(_ message: String?) {
+    guard playbackFailure != message else { return }
+    playbackFailure = message
+    if message != nil { clearTransientNotice() }
+    updateDiagnostics()
+  }
+  @objc func updateRecoveryMessage(_ message: String?) {
+    guard recoveryMessage != message else { return }
+    recoveryMessage = message; updateDiagnostics()
+  }
   @objc func updateDiagnostics() {
     let status = statusLabel.text ?? ""
-    let important = status.contains("エラー") || status.contains("できません")
-    let busy = loadingMessage != nil || bufferProgress != nil
+    let busy = playbackFailure == nil && (loadingMessage != nil || bufferProgress != nil)
     let progress = bufferProgress.map { String(format: "バッファリング %.0f%%", $0*100) }
-    displayedStatus.text = [loadingMessage, progress].compactMap { $0 }.joined(separator: "\n")
-    if !busy { displayedStatus.text = important ? status : nil }
-    displayedStatus.isHidden = pipShowing || orientationDragging || orientationPending || (!busy && !important)
+    let processing = [loadingMessage, progress].compactMap { $0 }.joined(separator: "\n")
+    if let playbackFailure { displayedStatus.text = playbackFailure }
+    else { displayedStatus.text = busy ? processing : recoveryMessage }
+    let obscured = pipShowing || orientationDragging || orientationPending
+    displayedStatus.isHidden = obscured || displayedStatus.text?.isEmpty != false
+    transientNotice.isHidden = obscured || !displayedStatus.isHidden || noticeExpiry == nil
+    presentNextNotice()
     loadingButton.isHidden = pipShowing || orientationDragging || orientationPending || !busy
     if busy { loadingSpinner.startAnimating() } else { loadingSpinner.stopAnimating() }
     playButton.setImage(busy ? nil : playerIcon(playButton.accessibilityLabel == "一時停止" ? "Pause" : "PlayArrow", side: 60), for: .normal)
     loadingButton.accessibilityLabel = "\(displayedStatus.text ?? "読み込み中")、\(playButton.accessibilityLabel ?? "再生・一時停止")"
     // Keep the old label only as an internal diagnostic source.
     statusLabel.isHidden = true
-    diagnostic = status; commentDiagnostic = commentLabel.text ?? ""
+    diagnostic = playbackFailure ?? status; commentDiagnostic = commentLabel.text ?? ""
   }
   @objc func updateBuffering(_ active: Bool, progress: Float) {
     bufferProgress = active ? min(1, max(0, progress)) : nil
@@ -1449,13 +1487,13 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     let logValid = exported.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["events"] != nil
     remainingTime = oldRemaining; updatePlayback(false, current: oldTime, duration: oldDuration)
     statusLabel.text = oldStatus; updateDiagnostics()
-    return ["seekDragPreviewsTime": preview, "seekDragPreviewsRemainingTime": remaining,
+    return Self.notificationChecks().merging(["seekDragPreviewsTime": preview, "seekDragPreviewsRemainingTime": remaining,
       "pendingSeekKeepsTargetTime": pending, "seekCancelRestoresActualTime": restored,
       "bufferProgressSurvivesOtherStatusUpdates": stable, "bufferCompletionHidesStatus": cleared,
       "downloadedTrackKeepsGaps": painted, "downloadedTrackRescalesWithDuration": durationMapped,
       "downloadedTrackClearsAfterEviction": emptied,
       "centralLoadingIgnoresHUDVisibility": loadingCenter, "spinnerReplacesCentralPlay": aligned,
-      "numericPlaybackLogExportsJSON": logValid]
+      "numericPlaybackLogExportsJSON": logValid]) { _, new in new }
   }
   private func runSettingsChecks() -> [String: Bool] {
     let oldTracks = subtitleTracks, oldCategory = settingsCategory, handler = onAction
@@ -1687,8 +1725,42 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
       "zoomPanClampedToImage": bounded, "zoomPanExcludesNavigation": exclusive,
       "originalRestoresViewportAndCenter": videoView.frame == original && videoOffset == .zero]
   }
+  private static func notificationChecks() -> [String: Bool] {
+    let ui = NeoPlayerChrome(title: "Notification fixture")
+    defer { ui.shutdown() }
+    var checks = [String: Bool]()
+    ui.statusLabel.text = "診断エラー・接続できません"; ui.updateDiagnostics()
+    checks["diagnosticsNeverPromotedByText"] = ui.displayedStatus.isHidden && !ui.transientNoticeVisible
+    ui.updateIssue("annict", message: "記録失敗")
+    let first = ui.noticeExpiry
+    ui.updateIssue("annict", message: "再試行失敗")
+    checks["retryDoesNotExtendNotice"] = ui.transientNoticeVisible && first === ui.noticeExpiry
+    ui.clearTransientNotice()
+    ui.updateIssue("annict", message: "記録失敗")
+    checks["noRepeatAfterExpiry"] = !ui.transientNoticeVisible
+    ui.updateIssue("history", message: "履歴送信失敗")
+    checks["independentNoticeSources"] = ui.transientNoticeVisible && ui.transientNotice.text == "履歴送信失敗"
+    ui.updateIssue("annict", message: nil)
+    ui.clearTransientNotice()
+    ui.updateIssue("annict", message: "記録失敗")
+    checks["noticeAfterRecovery"] = ui.transientNoticeVisible
+    ui.updatePlaybackFailure("再試行してください")
+    ui.updateIssue("storage", message: "保存失敗")
+    ui.updateLoading("読み込み中")
+    checks["failureOverridesNoticeAndLoading"] = !ui.transientNoticeVisible && !ui.displayedStatus.isHidden
+      && ui.displayedStatus.text == "再試行してください" && !ui.loadingVisible
+    ui.updatePlaybackFailure(nil)
+    checks["loadingAfterRetry"] = ui.loadingVisible && ui.displayedStatus.text == "読み込み中"
+    ui.updateRecoveryMessage("再接続中"); ui.updateLoading(nil)
+    checks["connectionRecoveryVisible"] = ui.displayedStatus.text == "再接続中" && !ui.transientNoticeVisible
+    ui.updateRecoveryMessage(nil)
+    checks["queuedNoticeAfterRecovery"] = ui.displayedStatus.isHidden && ui.transientNoticeVisible
+      && ui.transientNotice.text == "保存失敗"
+    return checks
+  }
   @objc func runIPadGestureChecks() -> [String: Bool] {
     runNavigationChecks().merging(runZoomChecks()) { _, new in new }
+      .merging(Self.notificationChecks()) { _, new in new }
   }
   private func runOrientationChecks() -> [String: Bool] {
     let savedFrame = frame, handler = onAction, savedHUD = controlsVisible

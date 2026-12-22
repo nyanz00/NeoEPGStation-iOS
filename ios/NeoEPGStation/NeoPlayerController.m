@@ -239,7 +239,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 @property (nonatomic) NSTimeInterval lastIntentCommandAt;
 @property (nonatomic) BOOL lastIssuedIntent;
 @property (nonatomic) UILabel *statusLabel;
-@property (nonatomic, copy) NSString *lastPresentedWarning;
+@property (nonatomic, copy) NSString *playbackFailureMessage;
 @property (nonatomic) UILabel *timeLabel;
 @property (nonatomic) UIButton *playButton;
 @property (nonatomic) UIButton *pipButton;
@@ -486,7 +486,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   NSError *error;
   if (![audio setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:&error] ||
       ![audio setActive:YES error:&error]) {
-    self.statusLabel.text = @"音声セッションを開始できませんでした。"; return;
+    [self.chrome updatePlaybackFailure:@"音声セッションを開始できませんでした。"]; return;
   }
   if (self.aetherOptions) {
     self.aether = [NeoAetherBackend new]; self.aether.options = self.aetherOptions;
@@ -622,11 +622,17 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if (![self.recordingContext[@"disableHistory"] boolValue] && base && recordingID.integerValue > 0) {
     self.history = [[NeoPlaybackHistory alloc] initWithBase:base recordingID:recordingID.integerValue
       user:self.recordingContext[@"user"] ?: @"master" username:self.username password:self.password];
-    self.history.onChange = ^{ [weakSelf updateControls]; };
+    self.history.onChange = ^{
+      [weakSelf.chrome updateIssue:@"history" message:weakSelf.history.status];
+      [weakSelf updateControls];
+    };
     self.history.onDiagnostic = ^(NSDictionary *fields) { [NeoPlaybackDiagnostics record:@"history.sendFailure" fields:fields]; };
     self.history.onWatchProgress = ^(double watched, double duration, double sessionWatched) { [weakSelf.annictTracker historyProgress:watched duration:duration sessionWatched:sessionWatched]; };
   }
-  self.annictTracker.onChange = ^{ [weakSelf updateControls]; };
+  self.annictTracker.onChange = ^{
+    [weakSelf.chrome updateIssue:@"annict" message:weakSelf.annictTracker.status];
+    [weakSelf updateControls];
+  };
   [self showControls];
   if (self.gopBenchmarkConfiguration) {
     self.gopRun = [[NeoGOPPlaybackRun alloc] initWithPlayer:self configuration:self.gopBenchmarkConfiguration];
@@ -659,7 +665,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [self prepareStreamingAt:self.initialPosition completion:^(NSURL *url, NSString *message) {
       if (!weakSelf || weakSelf.closing) { return; }
       if (!url) {
-        weakSelf.playbackFailed = YES; weakSelf.statusLabel.text = message;
+        weakSelf.playbackFailed = YES; weakSelf.playbackFailureMessage = message;
         [weakSelf.chrome updateDiagnostics]; [weakSelf updateLoadingState]; [weakSelf showControls]; return;
       }
       weakSelf.playbackURL = url; [weakSelf startWhenCommentsReady];
@@ -669,7 +675,10 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   else {
     self.rewindCache = [[NeoPlaybackCache alloc] initWithSource:self.sourceURL username:self.username password:self.password];
     self.rewindCache.onSourceData = ^(NSData *data, int64_t offset) { [weakSelf.aribClock observeData:data offset:offset]; };
-    self.rewindCache.onChange = ^{ [weakSelf updateControls]; };
+    self.rewindCache.onChange = ^{
+      [weakSelf.chrome updateIssue:@"storage" message:weakSelf.rewindCache.storageFailure];
+      [weakSelf updateControls];
+    };
     self.rewindCache.onTransportFailure = ^{
       if (!weakSelf || weakSelf.closing || weakSelf.transportSuspended || weakSelf.reloading || weakSelf.networkReloadWaiting) { return; }
       weakSelf.videoReloadRecovery = YES;
@@ -687,7 +696,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [self.rewindCache start:^(NSURL *url, NSString *message) {
       if (weakSelf.closing) { return; }
       if (!url) {
-        weakSelf.statusLabel.text = message; [weakSelf.chrome updateDiagnostics];
+        [weakSelf.chrome updateIssue:@"cacheStart" message:message];
         // Preserve the direct PLAY/authentication route if Range is unavailable.
         [weakSelf startWhenCommentsReady]; return;
       }
@@ -962,7 +971,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [NeoPlaybackDiagnostics record:@"live.reconnect" fields:@{@"attempt": @(self.liveAttempts+1), @"retryable": @(retryable)}];
   if (!retryable || self.liveAttempts >= 8) {
     self.playbackFailed = YES; self.wantsPlayback = NO; self.buffering = NO; self.awaitingEndpoint = NO;
-    self.statusLabel.text = retryable ? @"接続できませんでした。再生ボタンで再試行できます。" : @"再生中にエラーが発生しました。";
+    self.playbackFailureMessage = retryable ? @"接続できませんでした。再生ボタンで再試行できます。" : @"再生中にエラーが発生しました。";
   } else {
     NSTimeInterval delay = MIN(15, pow(2, self.liveAttempts++));
     __weak typeof(self) owner = self;
@@ -1229,9 +1238,8 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [self prepareStreamingAt:self.reloadTime/1000.0 completion:^(NSURL *url, NSString *message) {
       if (!weakSelf || weakSelf.closing || !weakSelf.reloading || weakSelf.reloadGeneration != generation) { return; }
       if (!url) {
-        weakSelf.statusLabel.text = message; [weakSelf.chrome updateDiagnostics];
         if (weakSelf.streamingSession.retryableFailure) { [weakSelf waitForStreamingNetwork]; }
-        else { [weakSelf finishReload:YES]; [weakSelf showControls]; }
+        else { weakSelf.playbackFailureMessage = message; [weakSelf finishReload:YES]; [weakSelf showControls]; }
         return;
       }
       weakSelf.playbackURL = url; [weakSelf restartInputAfterEndpointReady];
@@ -1242,7 +1250,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [self.rewindCache reopen:^(NSURL *url, NSString *message) {
       if (!weakSelf || weakSelf.closing || !weakSelf.reloading || weakSelf.reloadGeneration != generation) { return; }
       weakSelf.playbackURL = url ?: weakSelf.sourceURL;
-      if (!url) { weakSelf.statusLabel.text = message; }
+      [weakSelf.chrome updateIssue:@"cacheStart" message:url ? nil : message];
       [weakSelf restartInputAfterEndpointReady];
     }];
   } else { [self restartInputAfterEndpointReady]; }
@@ -1263,6 +1271,11 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
       (self.wantsPlayback && ![self isLive] && self.commentPiP.capturedFrameCount == 0)) { message = @"動画を読み込み中"; }
   }
   if (self.playbackEnded || self.playbackFailed || self.closing) { [self.chrome updateBuffering:NO progress:1]; }
+  if (!self.playbackFailed && self.playbackFailureMessage) { self.playbackFailureMessage = nil; }
+  NSString *failure = self.playbackFailureMessage ?: @"再生エラー · 接続・ファイル形式・認証を確認してください。";
+  [self.chrome updatePlaybackFailure:self.playbackFailed ? failure : nil];
+  NSString *recovery = self.streamingSession ? self.streamingSession.status : self.rewindCache.reconnecting;
+  [self.chrome updateRecoveryMessage:!self.playbackEnded && !self.closing && recovery.length ? recovery : nil];
   [self.chrome updateLoading:message];
 }
 - (void)checkVideoRecovery {
@@ -1456,7 +1469,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   self.playbackFailed = YES; [self setPlaybackIntent:NO];
   if (self.transportState == VLCMediaPlayerStatePlaying) { [self pauseTransport]; }
   [self releaseRestoreMute];
-  self.statusLabel.text = @"映像を復旧できませんでした。再読み込みをお試しください。";
+  self.playbackFailureMessage = @"映像を復旧できませんでした。再読み込みをお試しください。";
   [self updateLoadingState]; [self.chrome updateDiagnostics]; [self showControls];
 }
 - (void)startWhenCommentsReady {
@@ -1657,7 +1670,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     if (self.seeking) { [self completeSeek:self.seekGeneration failed:YES]; return; }
     if (self.reloading) { [self finishReload:YES]; }
     else { self.playbackFailed = YES; [self setPlaybackIntent:NO]; [self.comments endSeek]; }
-    self.statusLabel.text = @"再生位置を復元できませんでした。再読み込みで再試行してください。";
+    self.playbackFailureMessage = @"再生位置を復元できませんでした。再読み込みで再試行してください。";
     [self.chrome updateDiagnostics]; [self updateLoadingState]; [self showControls]; return;
   }
   if ([self positionNeedsPlaying]) {
@@ -1796,6 +1809,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
       self.restoreDecoded = native.decodedVideo; self.restoreLost = native.lostPictures;
       [self holdRestoreMute];
     }
+    [self.chrome updateIssue:@"seek" message:nil];
     self.transportRecoveryAttempted = NO;
     // restoreReloadIfReady has confirmed Paused for every format. Do not rely
     // on a second pause notification when the player is already paused.
@@ -2142,13 +2156,6 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self.rewindCache observeTime:current running:self.transportPlaying && !self.buffering && !self.seeking];
   [self.chrome updatePlayback:self.wantsPlayback && !self.playbackEnded current:self.playbackEnded ? self.lastObservedLength / 1000 : current duration:length > 0 ? length : self.lastObservedLength / 1000];
   [self.chrome updateDownloadedRanges:(self.streamingSession ? self.streamingSession.downloadedRanges : self.rewindCache.downloadedRanges) ?: @[]];
-  NSString *cacheStatus = self.streamingSession ? self.streamingSession.status : self.rewindCache.status;
-  NSString *warning = cacheStatus.length ? cacheStatus : self.history.status.length ? self.history.status : self.annictTracker.status;
-  if (warning.length) { self.statusLabel.text = warning; }
-  else if (self.lastPresentedWarning.length && [self.statusLabel.text isEqualToString:self.lastPresentedWarning]) {
-    self.statusLabel.text = self.playbackEnded ? @"PLAY · 再生終了" : self.wantsPlayback ? @"PLAY · 再生中" : @"PLAY · 一時停止";
-  }
-  self.lastPresentedWarning = warning;
   self.subtitleButton.enabled = !self.reloading;
   [self updateSubtitleSettings];
   CGSize size = self.transportVideoSize;
@@ -3162,7 +3169,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
             BOOL automatic = !self.internalOrientation && self.landscape == (self.view.bounds.size.width > self.view.bounds.size.height);
             [self.chrome showTransientNotice:@"この表示環境では向きを変更できません。"];
             BOOL notice = self.chrome.transientNoticeVisible;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2800*NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3300*NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
               BOOL expired = !self.chrome.transientNoticeVisible && ![self.statusLabel.text containsString:@"向きを変更"];
               BOOL retained = self.player.media == media && !self.reloading && [self mediaTime] > before;
               NSDictionary *gestures = [self.chrome runIPadGestureChecks];
@@ -4023,7 +4030,8 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if (!self.closing) {
     [self applyPlaybackIntent]; [self sampleHistory]; [self.history flush];
     [self.commentPiP invalidatePlaybackState];
-    if (failed) { self.statusLabel.text = @"シークできませんでした。再読み込みで再試行できます。"; [self.chrome updateDiagnostics]; [self showControls]; }
+    [self.chrome updateIssue:@"seek" message:failed && !self.playbackFailed && !self.reloading ? @"シークできませんでした。再読み込みで再試行できます。" : nil];
+    if (failed) { [self showControls]; }
   }
   if (completion) { completion(); }
 }
@@ -4048,8 +4056,8 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [weakSelf completeSeek:weakSelf.seekGeneration failed:YES]; [weakSelf finishReload:YES];
     weakSelf.reloadTimedOut = pendingHealthyInput;
     [NeoPlaybackDiagnostics record:@"input.reloadDeadline" fields:@{@"retained": @(pendingHealthyInput), @"state": @(weakSelf.transportState)}];
-    weakSelf.statusLabel.text = @"再読み込みできませんでした。接続を確認して再試行してください。";
-    [weakSelf.chrome updateDiagnostics]; [weakSelf showControls];
+    weakSelf.playbackFailureMessage = @"再読み込みできませんでした。接続を確認して再試行してください。";
+    [weakSelf updateLoadingState]; [weakSelf showControls];
   }];
   [NSRunLoop.mainRunLoop addTimer:self.reloadTimer forMode:NSRunLoopCommonModes];
 }

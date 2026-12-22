@@ -30,16 +30,7 @@ final class NeoPlaybackHistory: NSObject, URLSessionTaskDelegate {
   @objc var onDiagnostic: (([String: Any]) -> Void)?
   @objc var onWatchProgress: ((Double,Double,Double) -> Void)?
   static func observedMilliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded(.down)) }
-  static func errorMessage(_ error: Error?) -> String {
-    let error = error as NSError?
-    let connectionCodes = [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
-      NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet,
-      NSURLErrorSecureConnectionFailed, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff]
-    if let error, error.domain == NSURLErrorDomain, connectionCodes.contains(error.code) {
-      return "視聴履歴を送信できません。サーバーに接続できませんでした。"
-    }
-    return "視聴履歴の送信中にエラーが発生しました。"
-  }
+  static let sendFailure = "視聴履歴を送信できませんでした。"
 
   @objc(initWithBase:recordingID:user:username:password:)
   init(base: URL, recordingID: Int, user: String, username: String, password: String) {
@@ -90,7 +81,7 @@ final class NeoPlaybackHistory: NSObject, URLSessionTaskDelegate {
         }
         NotificationCenter.default.post(name: Notification.Name("NeoHistoryChanged"), object: nil)
       } else {
-        status = Self.errorMessage(error); pending = true
+        status = Self.sendFailure; pending = true
         // Keep diagnostics numeric/fixed-field only: responses may contain private data.
         let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
         let errors = json?["errors"] as? [[String: Any]] ?? []

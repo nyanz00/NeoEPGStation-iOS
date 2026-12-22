@@ -59,7 +59,10 @@ final class NeoAnnictPlayback: NSObject {
         do {
           let value = try await api.annictEpisode(recordingID,user:user,headers:headers)
           guard eligible, !Task.isCancelled else { return }; episode = value
-          guard value.state == "matched", value.writeConfigured, !value.watched else { return }
+          guard value.state == "matched", value.writeConfigured, !value.watched else {
+            if !status.isEmpty { status = ""; onChange?() }
+            return
+          }
           let result = try await api.annictEpisode(recordingID,method:"PUT",user:user,headers:headers)
           guard current, !Task.isCancelled else { return }; episode = result; status = ""; onChange?()
           NotificationCenter.default.post(name:.neoAnnictChanged,object:api,userInfo:["recordingID":recordingID]); return

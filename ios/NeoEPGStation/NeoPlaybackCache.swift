@@ -65,6 +65,8 @@ final class NeoPlaybackCache: NSObject, URLSessionTaskDelegate {
   private var startup: ((URL?, String?) -> Void)?
   @objc private(set) var status = ""
   private var warnings: [String: String] = [:]
+  @objc var storageFailure: String? { warnings["storage"] }
+  @objc private(set) var reconnecting: String?
   @objc private(set) var downloadedRanges: [[NSNumber]] = []
   @objc var onChange: (() -> Void)?
   @objc var onTransportFailure: (() -> Void)?
@@ -382,17 +384,20 @@ final class NeoPlaybackCache: NSObject, URLSessionTaskDelegate {
       NeoPlaybackDiagnostics.record("cache.capacityEvict", fields: ["offset": oldest.key, "bytes": oldest.value.count])
       bytes -= oldest.value.count; blocks.removeValue(forKey: oldest.key); downloaded.removeValue(forKey: oldest.key)
       try? FileManager.default.removeItem(at: file(oldest.key)); publishDownloadedRanges()
-      report("巻き戻し用キャッシュが容量上限に達しました。保持範囲が設定時間より短くなっています。", kind: "storage")
     }
   }
   // Transport recovery must not erase a separate disk-space warning.
-  private func setWarning(_ text: String?, kind: String) {
-    if let text { warnings[kind] = text } else { warnings.removeValue(forKey: kind) }
+  private func setWarning(_ text: String?, kind: String, recovering: Bool = false) {
+    // A local Range retry may still be covered by buffered video.
+    if kind == "fetch" { reconnecting = recovering ? text : nil }
+    guard warnings[kind] != text else { return }
+    warnings[kind] = text
     let next = warnings["transport"] ?? warnings["fetch"] ?? warnings["storage"] ?? ""
-    guard next != status else { return }; status = next; onChange?()
+    // A disk failure can change while the network is recovering.
+    status = next; onChange?()
   }
-  private func report(_ text: String?, kind: String) {
-    DispatchQueue.main.async { [weak self] in self?.setWarning(text, kind: kind) }
+  private func report(_ text: String?, kind: String, recovering: Bool = false) {
+    DispatchQueue.main.async { [weak self] in self?.setWarning(text, kind: kind, recovering: recovering) }
   }
   private func publishDownloadedRanges() {
     guard !rangeUpdatePending else { return }; rangeUpdatePending = true
@@ -529,7 +534,7 @@ final class NeoPlaybackCache: NSObject, URLSessionTaskDelegate {
           if var entry = self.deliveries[key] { entry.networkBytes += Int64(data.count); self.deliveries[key] = entry }
           deliver(data, base: offset)
         case .failure:
-          self.report("動画データを取得できません。再接続しています…", kind: "fetch")
+          self.report("動画データを取得できません。再接続しています…", kind: "fetch", recovering: true)
           self.finishDelivery(connection, reason: 4); connection.cancel()
           DispatchQueue.main.async { [weak self] in self?.onTransportFailure?() }
         }
@@ -594,7 +599,7 @@ final class NeoPlaybackCache: NSObject, URLSessionTaskDelegate {
         }
         relay.finish(true)
       case .failure:
-        self.report("動画データを取得できません。再接続しています…", kind: "fetch")
+        self.report("動画データを取得できません。再接続しています…", kind: "fetch", recovering: true)
         relay.finish(false)
         DispatchQueue.main.async { [weak self] in self?.onTransportFailure?() }
       }
