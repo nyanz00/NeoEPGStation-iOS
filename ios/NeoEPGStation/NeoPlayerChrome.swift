@@ -48,7 +48,7 @@ private final class NeoPlayerCommentButton: UIButton {
   var onSingle: (() -> Void)?, onDouble: (() -> Void)?, onHold: (() -> Void)?
   private var pendingTap: DispatchWorkItem?, holdWork: DispatchWorkItem?
   private var firstUp: TimeInterval?
-  private var secondTap = false, held = false
+  private var secondTap = false, didTriggerLongPress = false
   private let doubleInterval: TimeInterval = 0.18
 
   override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -62,10 +62,10 @@ private final class NeoPlayerCommentButton: UIButton {
     else if pendingTap != nil {
       clearPendingTap(); onSingle?()
     }
-    held = false
+    didTriggerLongPress = false
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
-      self.held = true; self.onHold?()
+      self.didTriggerLongPress = true; self.onHold?()
     }
     holdWork = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
@@ -76,7 +76,7 @@ private final class NeoPlayerCommentButton: UIButton {
   }
   private func endPress(inside: Bool, at now: TimeInterval) {
     holdWork?.cancel(); holdWork = nil
-    guard inside, !held else { secondTap = false; return }
+    guard inside, !didTriggerLongPress else { secondTap = false; return }
     if secondTap { secondTap = false; onDouble?(); return }
     firstUp = now
     let work = DispatchWorkItem { [weak self] in
@@ -104,7 +104,7 @@ private final class NeoPlayerCommentButton: UIButton {
   }
 #endif
   override func cancelTracking(with event: UIEvent?) {
-    holdWork?.cancel(); holdWork = nil; secondTap = false; held = false
+    holdWork?.cancel(); holdWork = nil; secondTap = false; didTriggerLongPress = false
     super.cancelTracking(with: event)
   }
   private func clearPendingTap() {
