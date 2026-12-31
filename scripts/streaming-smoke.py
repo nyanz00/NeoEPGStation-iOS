@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,33 @@ def run(*args, timeout=120):
     return subprocess.check_output(args, text=True, timeout=timeout).strip()
 
 
+def check_seek_rescue(events):
+    # The next seek, quality switch and outage also produce position/restore events.
+    expected = ['seek.start', 'ts.rescueInjected', 'ts.seekRescue', 'ts.positionReady',
+                'input.restoreReady', 'seek.cachedProbe']
+    first = [e for e in events if e.get('seek') == 1 and e['event'] in expected]
+    assert [e['event'] for e in first] == expected, first
+    assert sum(e['event'] == 'ts.rescueInjected' for e in events) == 1, 'Repeated fault injection'
+    assert sum(e['event'] == 'ts.seekRescue' for e in events) == 2, 'Expected one recovery per injected fault'
+    missing = [e for e in events if e.get('seek') == 2 and e['event'] in
+               ('ts.outputFaultInjected', 'ts.seekRescue', 'ts.positionReady', 'input.restoreReady')]
+    assert [e['event'] for e in missing[:4]] == [
+        'ts.outputFaultInjected', 'ts.seekRescue', 'ts.positionReady', 'input.restoreReady'], missing
+    assert missing[1]['reason'] == 'output' and missing[1]['hidden'], missing
+    assert missing[2]['newVideo'] and abs(missing[2]['nativeMs']-20000) <= 2000, missing
+    assert not missing[3]['wantsPlayback'] and abs(missing[3]['mediaMs']-20000) <= 2000, missing
+    start, _, rescue, ready, restored, cached = first
+    target = start['targetMs']
+    assert cached['cached'] and abs(target - 50000) < 250, first
+    assert rescue['reason'] == 'clock', rescue
+    assert rescue['targetMs'] == ready['targetMs'] == restored['targetMs'] == target, first
+    assert ready['nativeClockConfirmed'] and ready['newVideo'] and abs(ready['nativeMs'] - target) <= 2000, ready
+    assert restored['bufferReady'] and restored['wantsPlayback'] and abs(restored['mediaMs'] - target) <= 2000, restored
+
+
+if sys.argv[1:] not in ([], ['rescue']):
+    raise SystemExit('usage: streaming-smoke.py [rescue]')
+rescue = sys.argv[1:] == ['rescue']
 dist = Path('dist')
 device = json.loads((dist / 'simulator-device.json').read_text())['udid']
 bundle = 'io.github.nyanz00.NeoEPGStation'
@@ -44,6 +72,9 @@ comments = header + ''.join(f'Dialogue: 0,{stamp(i)},{stamp(i+4)},Default,,0,0,0
 captions = header + ''.join(f'Dialogue: 0,{stamp(i)},{stamp(i+3)},Default,,0,0,0,,Synthetic ordinary subtitle {i}\n' for i in range(0,87,3))
 
 for kind, segment, fps, gop in [('encoded', 4, '25', '100'), ('ts', 6.006, '30000/1001', '180')]:
+    if rescue and kind != 'ts':
+        continue
+    case = 'ts-rescue' if rescue else kind
     root = dist / f'hls-fixture-{kind}'
     root.mkdir(exist_ok=True)
     subprocess.check_call(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
@@ -137,15 +168,18 @@ for kind, segment, fps, gop in [('encoded', 4, '25', '100'), ('ts', 6.006, '3000
         (documents / name).unlink(missing_ok=True)
     try:
         environment = dict(os.environ, SIMCTL_CHILD_NEO_EPG_STREAMING=f'http://127.0.0.1:{server.server_port}', SIMCTL_CHILD_NEO_EPG_STREAM_TYPE=kind)
+        environment.pop('SIMCTL_CHILD_NEO_EPG_HLS_RESCUE', None)
+        if rescue:
+            environment['SIMCTL_CHILD_NEO_EPG_HLS_RESCUE'] = '1'
         subprocess.run(['xcrun', 'simctl', 'launch', device, bundle], env=environment, check=True, timeout=60)
         deadline = time.monotonic()+180
         while not (documents / names[0]).exists() and time.monotonic() < deadline:
             time.sleep(1)
         time.sleep(.5)
         for name in names:
-            if (documents / name).exists(): shutil.copyfile(documents / name, dist / f'{kind}-{name}')
-        if (documents / 'streaming-dialog.png').exists(): shutil.copyfile(documents / 'streaming-dialog.png', dist / 'streaming-dialog.png')
-        (dist / f'{kind}-hls-requests.json').write_text(json.dumps(rows, indent=2))
+            if (documents / name).exists(): shutil.copyfile(documents / name, dist / f'{case}-{name}')
+        if not rescue and (documents / 'streaming-dialog.png').exists(): shutil.copyfile(documents / 'streaming-dialog.png', dist / 'streaming-dialog.png')
+        (dist / f'{case}-hls-requests.json').write_text(json.dumps(rows, indent=2))
         result = json.loads((documents / names[0]).read_text())
         assert result['success'] and all(result['checks'].values()), result
         assert any('fault' in row for row in rows) and any(row.get('failed') for row in rows), 'Outage not injected'
@@ -170,8 +204,10 @@ for kind, segment, fps, gop in [('encoded', 4, '25', '100'), ('ts', 6.006, '3000
         assert restored['elapsed']-wait['elapsed'] < 20, 'HLS did not actually restore within 20 seconds of the 12-second outage'
         assert not any(e['event'] == 'input.retiredAfterDeadline' for e in events), 'Known playlist failure waited for the input deadline'
         assert not any(e['event'] in ('seek.timeout', 'ts.positionFailed') for e in events), 'Seek fell back after a deadline'
-        if kind == 'ts':
+        if rescue:
+            check_seek_rescue(events)
+        elif kind == 'ts':
             assert any(e['event'] == 'ts.positionReady' and e.get('seek') == 1 and e.get('outputChanged') for e in events), 'Replaced video output not exercised'
-        print(f"PASS {kind}: {len(result['checks'])} native HLS assertions, actual outage/recovery, two sessions released", flush=True)
+        print(f"PASS {case}: {len(result['checks'])} native HLS assertions, actual outage/recovery, two sessions released", flush=True)
     finally:
         server.shutdown()

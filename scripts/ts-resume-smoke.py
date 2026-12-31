@@ -14,9 +14,16 @@ def run(*args, timeout=120):
     return subprocess.check_output(args, text=True, timeout=timeout).strip()
 
 
-codec = sys.argv[1] if len(sys.argv) > 1 else 'h264'
+args = sys.argv[1:]
+skew = args[-1:] == ['skew']
+if skew:
+    args.pop()
+assert len(args) <= 1, 'usage: ts-resume-smoke.py [h264|mpeg2] [skew]'
+codec = args[0] if args else 'h264'
 assert codec in ('h264', 'mpeg2')
 prefix = '' if codec == 'h264' else 'mpeg2-'
+if skew:
+    prefix += 'skew-'
 dist = Path('dist')
 device = json.loads((dist / 'simulator-device.json').read_text())['udid']
 bundle = 'io.github.nyanz00.NeoEPGStation'
@@ -86,6 +93,8 @@ for name in names:
     (documents / name).unlink(missing_ok=True)
 try:
     environment = dict(os.environ, SIMCTL_CHILD_NEO_EPG_TS_RESUME=f'http://127.0.0.1:{server.server_port}')
+    if skew:
+        environment['SIMCTL_CHILD_NEO_EPG_TS_SKEW'] = '1'
     subprocess.run(['xcrun', 'simctl', 'launch', device, bundle], env=environment, check=True, timeout=60)
     deadline = time.monotonic()+100
     while not (documents / names[0]).exists() and time.monotonic() < deadline:
@@ -94,9 +103,14 @@ try:
     for _ in range(10):
         if (documents / names[1]).exists(): break
         time.sleep(.1)
+    missing = []
     for name in names:
-        if (documents / name).exists(): shutil.copyfile(documents / name, dist / (prefix+name))
+        if (documents / name).exists():
+            shutil.copyfile(documents / name, dist / (prefix+name))
+        else:
+            missing.append(name)
     (dist / (prefix+'ts-resume-ranges.json')).write_text(json.dumps(requests, indent=2))
+    assert not missing, f'Missing simulator output: {missing}'
     result = json.loads((dist / (prefix+names[0])).read_text())
     assert result['success'] and all(result['checks'].values()), result
     diagnostic = json.loads((dist / (prefix+names[1])).read_text())
@@ -109,6 +123,15 @@ try:
     assert all(e.get("nativeClockConfirmed") and e.get("newVideo") for e in arrivals), arrivals
     assert all(abs(e['nativeMs']-e['targetMs']) <= 2000 for e in arrivals), arrivals
     assert any(e['event'] == 'ts.positionRequested' and e['bytes'] for e in events), 'Unknown-duration TS fallback not exercised'
+    if skew:
+        opening = events[opened:events.index(arrivals[0])]
+        request = next(i for i, e in enumerate(opening) if e['event'] == 'ts.positionRequested')
+        assert opening[request]['bytes'] and opening[request]['targetMs'] == 49000, opening[request]
+        corrections = [e for e in opening[request+1:] if e['event'] == 'ts.byteCorrection']
+        assert any(e['targetMs'] == 49000 and 0 <= e['nativeMs'] <= e['targetMs']-30000
+                   for e in corrections), ('Initial TS byte seek was not at least 30s early', corrections)
+        assert arrivals[0]['targetMs'] == 49000, arrivals[0]
+        print(f"PASS: initial TS byte seek >=30s early recovered at {arrivals[0]['nativeMs']}ms", flush=True)
     print(f"PASS: {len(result['checks'])} native TS assertions, comment gate, retained paused repair and verified output arrivals", flush=True)
 finally:
     server.shutdown()

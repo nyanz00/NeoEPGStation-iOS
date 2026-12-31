@@ -324,6 +324,12 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 @property (nonatomic) int64_t tsPositionTarget;
 @property (nonatomic) NSTimer *tsPositionTimer;
 @property (nonatomic) NSTimeInterval tsPositionDeadline;
+@property (nonatomic) NSTimeInterval tsRequestAt, tsMismatchSince;
+@property (nonatomic) NSInteger tsRequestSerial, tsCorrectionCount;
+@property (nonatomic) int64_t tsByteEstimate;
+@property (nonatomic) BOOL rescuingSeek;
+@property (nonatomic) NSNumber *queuedSeekTarget;
+@property (nonatomic, copy) dispatch_block_t queuedSeekCompletion;
 @property (nonatomic) uint64_t tsPositionSequence, tsPositionDecoded;
 @property (nonatomic) NSUInteger tsPositionSamples, tsPositionOutputID;
 @property (nonatomic) NSTimeInterval tsPositionLastDiagnostic;
@@ -1339,6 +1345,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 }
 - (void)reloadPlaybackAtTime:(int64_t)time completion:(dispatch_block_t)completion {
   if (self.closing || self.reloading) { if (completion) { completion(); } return; }
+  BOOL reusePlaylist = self.rescuingSeek && self.seeking && !self.networkReloadWaiting;
   self.networkReloadWaiting = NO; [self.networkRetryTimer invalidate]; self.networkRetryTimer = nil;
   self.tsPositionPending = NO; [self.tsPositionTimer invalidate]; self.tsPositionTimer = nil;
   self.reloadTimedOut = NO;
@@ -1350,11 +1357,13 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if (![self isStreaming] && self.recordingAudio) { self.restoreAudio = YES; }
   // A retry of the same HLS session still owns the outstanding audio change.
   // Dropping its completion leaves the selector busy even after playback resumes.
-  if (completion || ![self isStreaming] || self.pendingAudio < 0) { self.reloadCompletion = completion; }
+  if (completion || (!self.rescuingSeek && (![self isStreaming] || self.pendingAudio < 0))) { self.reloadCompletion = completion; }
   self.transportSuspended = NO; self.playbackFailed = NO;
   // Prevent a cancelled seek from issuing play/pause to the input being retired.
   self.reloading = YES;
-  [self completeSeek:self.seekGeneration failed:YES];
+  if (reusePlaylist) {
+    self.seeking = NO; [self.chrome finishSeekPreview]; [self.comments endSeek];
+  } else { [self completeSeek:self.seekGeneration failed:YES]; }
   NSMutableArray *tracks = [NSMutableArray new];
   for (VLCMediaPlayerTrack *track in self.player.textTracks) { if (track.isSelected) { [tracks addObject:track.trackId]; } }
   self.scrubbing = NO; self.reloadTextTracks = tracks; self.reloading = YES; self.restoringReload = NO;
@@ -1362,7 +1371,9 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self.commentPiP resetVideo];
   [self armReloadDeadline];
   __weak typeof(self) weakSelf = self;
-  if ([self isStreaming]) {
+  if (reusePlaylist) {
+    [self restartInputAfterEndpointReady];
+  } else if ([self isStreaming]) {
     self.awaitingEndpoint = YES; [self stopTransport];
     [self prepareStreamingAt:self.reloadTime/1000.0 completion:^(NSURL *url, NSString *message) {
       if (!weakSelf || weakSelf.closing || !weakSelf.reloading || weakSelf.reloadGeneration != generation) { return; }
@@ -1442,6 +1453,12 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if (!selectedVideo || self.closing || self.inputInBackground || self.pipActive || self.reloading || self.tsPositionPending || self.videoResuming || self.seeking ||
       self.buffering || self.networkFlow.holding || !self.wantsPlayback || !self.transportPlaying) {
     [self.videoRecovery hold:now]; return;
+  }
+  // No priming or transition is active here. A replaced VLC drawable must
+  // not inherit a hidden flag after the seek it belonged to has ended.
+  if (self.videoOutputView.hidden && [self wholeFileClock]) {
+    self.videoOutputView.hidden = NO;
+    [NeoPlaybackDiagnostics record:@"video.visibilityRestored" fields:@{@"mediaMs":@([self mediaTime])}];
   }
   if (self.videoWatchPending) {
     self.videoWatchPending = NO;
@@ -1724,6 +1741,9 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (void)armTSPosition {
   [self.tsPositionTimer invalidate];
   self.tsPositionDeadline = CACurrentMediaTime()+20;
+  self.tsRequestSerial++;
+  self.tsRequestAt = 0; self.tsMismatchSince = 0;
+  self.tsByteEstimate = -1; self.tsCorrectionCount = 0;
   self.tsPositionLastDiagnostic = CACurrentMediaTime();
   __weak typeof(self) weakSelf = self;
   self.tsPositionTimer = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) { [weakSelf advanceTSPosition]; }];
@@ -1787,11 +1807,45 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [NeoVLCFrameTap bindFrameArrival:self.movieView handler:nil];
   }
 }
+// Restart only the VLC input, retaining the playlist, local cache and audio
+// selection. The replacement has its own positioning deadline and cannot
+// recursively rescue itself. Complete the original gesture only after restore.
+- (void)rescueStreamingSeek:(NSString *)reason {
+  if (!self.seeking || self.closing || self.reloading || self.rescuingSeek || self.networkReloadWaiting) { return; }
+  int64_t target = self.seekTargetTime;
+  [NeoPlaybackDiagnostics record:@"ts.seekRescue" fields:@{@"reason":reason, @"targetMs":@(target),
+    @"nativeMs":@(self.player.nativeTimeMs), @"hidden":@(self.videoOutputView.hidden),
+    @"elapsedMs":@((CACurrentMediaTime()-self.seekStartedAt)*1000)}];
+  self.rescuingSeek = YES;
+  dispatch_block_t finished = self.seekCompletion; self.seekCompletion = nil;
+  [self.seekTimer invalidate]; self.seekTimer = nil;
+  [self.seekPresentationTimer invalidate]; self.seekPresentationTimer = nil;
+  self.player.onSeekCompletion = nil; self.tsRequestSerial++;
+  [NeoVLCFrameTap bindFrameArrival:self.movieView handler:nil];
+  self.awaitingSeekVideo = NO;
+  [self holdRestoreMute];
+  __weak typeof(self) weakSelf = self;
+  [self reloadPlaybackAtTime:target completion:^{
+    typeof(self) owner = weakSelf;
+    owner.rescuingSeek = NO;
+    NSNumber *next = owner.queuedSeekTarget; owner.queuedSeekTarget = nil;
+    dispatch_block_t queued = owner.queuedSeekCompletion; owner.queuedSeekCompletion = nil;
+    if (finished) { finished(); }
+    if (next && owner && !owner.closing && !owner.playbackFailed) {
+      [owner seekToTime:next.longLongValue completion:queued];
+    } else if (queued) { queued(); }
+  }];
+}
+
 - (void)advanceTSPosition {
   if (!self.tsPositionPending || self.closing) {
     [self.tsPositionTimer invalidate]; self.tsPositionTimer = nil; [NeoVLCFrameTap bindFrameArrival:self.movieView handler:nil]; return;
   }
   if (CACurrentMediaTime() > self.tsPositionDeadline) {
+    if ([self isStreaming] && self.seeking && !self.reloading && !self.videoResuming) {
+      [self rescueStreamingSeek:@"deadline"]; return;
+    }
+    self.videoOutputView.hidden = NO;
     self.tsPositionPending = NO; [self.tsPositionTimer invalidate]; self.tsPositionTimer = nil;
     [NeoVLCFrameTap bindFrameArrival:self.movieView handler:nil];
     [NeoPlaybackDiagnostics record:@"ts.positionFailed" fields:@{@"targetMs": @(self.tsPositionTarget),
@@ -1838,6 +1892,9 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     // Decode invisibly/muted at the requested time until a real due frame
     // arrives. Keep the user's playback intent separate from this preparation.
     self.tsPositionIssued = YES;
+    self.tsPositionCallback = NO;
+    self.tsRequestAt = CACurrentMediaTime(); self.tsMismatchSince = 0;
+    NSInteger serial = ++self.tsRequestSerial;
     self.tsPositionSequence = [self.player.observedClock[@"sequence"] unsignedLongLongValue];
     self.tsPositionDecoded = self.player.media.statistics.decodedVideo;
     NSDictionary *output = [NeoVLCFrameTap snapshot:self.movieView];
@@ -1846,7 +1903,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     __weak typeof(self) weakSelf = self;
     VLCMedia *media = self.player.media;
     self.player.onSeekCompletion = ^{
-      if (weakSelf.player.media != media || !weakSelf.tsPositionPending) { return; }
+      if (weakSelf.player.media != media || !weakSelf.tsPositionPending || weakSelf.tsRequestSerial != serial) { return; }
       weakSelf.tsPositionCallback = YES;
       dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf advanceTSPosition]; });
     };
@@ -1855,8 +1912,30 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
       [NeoPlaybackDiagnostics record:@"seek.issued" fields:@{@"targetMs": @(self.tsPositionTarget),
         @"afterMs": @((CACurrentMediaTime()-self.seekStartedAt)*1000)}];
     }
-    if (bytes) { self.player.position = (double)self.tsPositionTarget/length; }
-    else { self.player.time = [VLCTime timeWithInt:(int)self.tsPositionTarget]; }
+    int64_t request = self.tsPositionTarget;
+    if (bytes && self.tsByteEstimate >= 0) { request = self.tsByteEstimate; }
+#if TARGET_OS_SIMULATOR
+    if ([self isStreaming] && self.seeking && self.seekGeneration == 2 &&
+        [NSProcessInfo.processInfo.environment[@"NEO_EPG_HLS_RESCUE"] isEqual:@"1"]) {
+      [NeoPlaybackDiagnostics record:@"ts.outputFaultInjected" fields:@{@"targetMs":@(self.tsPositionTarget)}];
+    }
+    if (bytes && !self.tsCorrectionCount && self.reloadGeneration == 0 && !self.seeking &&
+        [NSProcessInfo.processInfo.environment[@"NEO_EPG_TS_SKEW"] isEqual:@"1"]) {
+      request = 1000;
+    }
+    if ([self isStreaming] && self.seeking && self.seekGeneration == 1 &&
+        [NSProcessInfo.processInfo.environment[@"NEO_EPG_HLS_RESCUE"] isEqual:@"1"]) {
+      request = 30000; self.videoOutputView.hidden = YES;
+      [NeoPlaybackDiagnostics record:@"ts.rescueInjected" fields:@{@"requestMs":@(request), @"targetMs":@(self.tsPositionTarget)}];
+    }
+#endif
+    if (bytes) {
+      self.tsByteEstimate = request;
+      self.player.position = (double)request/length;
+    } else {
+      self.tsByteEstimate = -1;
+      self.player.time = [VLCTime timeWithInt:(int)request];
+    }
     return;
   }
   // A seek notification alone is not proof of arrival. Read LibVLC's native
@@ -1865,6 +1944,13 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   NSDictionary *clock = [(NeoObservedMediaPlayer *)self.player observedClock];
   int64_t native = self.player.nativeTimeMs;
   NSDictionary *video = [NeoVLCFrameTap snapshot:self.movieView];
+#if TARGET_OS_SIMULATOR
+  if (self.seeking && self.seekGeneration == 2 && [self isStreaming] &&
+      [NSProcessInfo.processInfo.environment[@"NEO_EPG_HLS_RESCUE"] isEqual:@"1"]) {
+    // Simulate a decoder still running after its presentation layer disappeared.
+    video = @{};
+  }
+#endif
   if (CACurrentMediaTime()-self.tsPositionLastDiagnostic >= 2) {
     self.tsPositionLastDiagnostic = CACurrentMediaTime();
     [NeoPlaybackDiagnostics record:@"ts.positionWaiting" fields:@{@"targetMs": @(self.tsPositionTarget), @"nativeMs": @(native),
@@ -1892,8 +1978,46 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
       [self advanceTSPosition]; return;
     }
   }
+  // A transport stream without a duration only accepts byte fractions. Refine
+  // the *previous* fraction using fresh PCR feedback, keeping the real target
+  // unchanged for history, captions and subsequent relative jumps.
+  BOOL decoded = self.player.media.statistics.decodedVideo > self.tsPositionDecoded;
+  BOOL freshClock = [clock[@"sequence"] unsignedLongLongValue] > self.tsPositionSequence;
+  NSTimeInterval now = CACurrentMediaTime();
+  if (self.tsByteEstimate >= 0 && self.tsPositionCallback && !self.player.isSeeking &&
+      freshClock && decoded && newSample && !self.buffering && native >= 0 &&
+      llabs(native-self.tsPositionTarget) > tolerance && self.tsCorrectionCount < 4 &&
+      now-self.tsRequestAt >= 0.35 && llabs(native-[clock[@"positionMs"] longLongValue]) < 1500) {
+    int64_t length = [self mediaLength];
+    int64_t adjusted = MAX(0, MIN(length-1, self.tsByteEstimate + self.tsPositionTarget-native));
+    if (length > 0 && adjusted != self.tsByteEstimate) {
+      self.tsCorrectionCount++;
+      [NeoPlaybackDiagnostics record:@"ts.byteCorrection" fields:@{@"targetMs":@(self.tsPositionTarget),
+        @"nativeMs":@(native), @"estimateMs":@(self.tsByteEstimate), @"nextMs":@(adjusted), @"attempt":@(self.tsCorrectionCount)}];
+      self.tsByteEstimate = adjusted; self.tsPositionIssued = NO;
+      [self advanceTSPosition]; return;
+    }
+  }
+  if ([self isStreaming] && self.seeking && !self.reloading && !self.videoResuming && self.tsRequestAt > 0) {
+    BOOL failedLayer = [video[@"layerStatus"] integerValue] == AVQueuedSampleBufferRenderingStatusFailed;
+    BOOL wrongClock = freshClock && newSample && !self.player.isSeeking && !self.buffering &&
+      native >= 0 && llabs(native-self.tsPositionTarget) > tolerance;
+    if (!wrongClock) { self.tsMismatchSince = 0; }
+    else if (!self.tsMismatchSince) { self.tsMismatchSince = now; }
+    // A transient old clock and an in-flight segment are normal. Recover only
+    // after sustained drift or a decoder producing frames without presentation.
+    if (wrongClock && now-self.tsMismatchSince > 0.35 && !self.restoreMuted) { [self holdRestoreMute]; }
+    BOOL drift = wrongClock && now-self.tsMismatchSince >= 1.25;
+    BOOL noPicture = now-self.tsRequestAt >= 3 && (failedLayer ||
+      (self.player.media.statistics.decodedVideo > self.tsPositionDecoded+30 &&
+       (!newSample || [video[@"arrivalAge"] doubleValue] > 1.5)));
+    if (drift || noPicture) {
+      [self rescueStreamingSeek:drift ? @"clock" : @"output"];
+      return;
+    }
+  }
   if (!self.tsPositionCallback || self.player.isSeeking ||
-      self.player.media.statistics.decodedVideo <= self.tsPositionDecoded || !newSample ||
+      !decoded || !newSample ||
       native < 0 || llabs(native-self.tsPositionTarget) > tolerance ||
       [video[@"scheduledInMs"] doubleValue] < -500 || [video[@"scheduledInMs"] doubleValue] > 100 ||
       [video[@"layerStatus"] integerValue] == AVQueuedSampleBufferRenderingStatusFailed) { return; }
@@ -1921,7 +2045,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   else { [self.comments endSeek]; [self applyPlaybackIntentForced:YES]; [self updateLoadingState]; }
 }
 - (void)finishReload:(BOOL)failed {
-  if (failed) { self.tsPositionPending = NO; [self.tsPositionTimer invalidate]; self.tsPositionTimer = nil; }
+  if (failed) { self.videoOutputView.hidden = NO; self.tsPositionPending = NO; [self.tsPositionTimer invalidate]; self.tsPositionTimer = nil; }
   self.reloading = NO; self.restoringReload = NO;
   self.reloadTimedOut = NO;
   self.inputClockGuardUntil = 0;
@@ -2320,6 +2444,8 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
       @"displayedPictures": @(nativeStats.displayedPictures), @"lostPictures": @(nativeStats.lostPictures),
       @"outputArrivalAge": @(self.commentPiP.videoDecodeHostTime > 0 ? MAX(0, now-self.commentPiP.videoDecodeHostTime) : -1),
       @"decodeAge": @(self.commentPiP.videoDecodeHostTime > 0 ? MAX(0, now-self.commentPiP.videoDecodeHostTime) : -1),
+      @"outputHidden": @(self.videoOutputView.hidden), @"outputAttached": @(self.videoOutputView.superview == self.movieView),
+      @"positionPending": @(self.tsPositionPending),
       @"videoWidth": @(self.movieView.bounds.size.width), @"videoHeight": @(self.movieView.bounds.size.height),
       @"wantsPlayback": @(self.wantsPlayback), @"pip": @(self.pipActive),
       @"commentTime": @(self.comments.renderedTime), @"commentsReady": @(self.comments.ready), @"videoHook": @(self.frameTapInstalled),
@@ -2819,7 +2945,14 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if (!ready) { completion(@{@"success": @NO, @"checks": checks, @"phase": @(phase), @"native": @(native), @"state": @(self.transportState)}); return; }
   checks[@"commentsPrepared"] = @(self.comments.ready);
   if (phase == 1) {
-    checks[@"seekFinishesWithoutFallbackReload"] = @(self.reloadGeneration == 0 && !self.lastSeekFailed && CACurrentMediaTime()-self.seekStartedAt < 5);
+    BOOL rescue = [NSProcessInfo.processInfo.environment[@"NEO_EPG_HLS_RESCUE"] isEqual:@"1"];
+    if (rescue) {
+      checks[@"pausedOutputRestored"] = @(self.reloadGeneration == 2 && !self.lastSeekFailed &&
+        self.videoOutputView && !self.videoOutputView.hidden && !self.wantsPlayback &&
+        CACurrentMediaTime()-self.seekStartedAt < 15);
+    } else {
+      checks[@"seekFinishesWithoutFallbackReload"] = @(self.reloadGeneration == 0 && !self.lastSeekFailed && CACurrentMediaTime()-self.seekStartedAt < 5);
+    }
     if (self.streamingSubtitles) { checks[@"externalSubtitleAttached"] = @(self.attachedSubtitles.count > 0); }
     [self performPlayerAction:@"quality:1"];
     [self waitStreamingPhase:2 target:target attempt:0 checks:checks completion:completion]; return;
@@ -2867,8 +3000,13 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
         }
         checks[@"cachedSeekTargetDownloaded"] = @(cached);
         [self setPlaybackIntent:YES];
+        NSURL *endpoint = self.playbackURL;
         [self seekBy:50000-[self mediaTime] completion:^{
-          checks[@"cachedSeekVerifiedWithoutReload"] = @(!self.lastSeekFailed && self.reloadGeneration == 0);
+          if ([NSProcessInfo.processInfo.environment[@"NEO_EPG_HLS_RESCUE"] isEqual:@"1"]) {
+            checks[@"rescueRestoredOutput"] = @(!self.lastSeekFailed && self.reloadGeneration == 1 &&
+              self.videoOutputView && !self.videoOutputView.hidden && [self.playbackURL isEqual:endpoint] &&
+              self.wantsPlayback && !self.restoreMuted && CACurrentMediaTime()-self.seekStartedAt < 15);
+          } else { checks[@"cachedSeekVerifiedWithoutReload"] = @(!self.lastSeekFailed && self.reloadGeneration == 0); }
           [NeoPlaybackDiagnostics record:@"seek.cachedProbe" fields:@{@"durationMs": @((CACurrentMediaTime()-self.seekStartedAt)*1000),
             @"targetMs": @50000, @"cached": @(cached)}];
           [self setPlaybackIntent:NO];
@@ -4028,6 +4166,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (void)jumpBy:(int64_t)offset completion:(dispatch_block_t)completion {
   // A relative jump builds on the last requested position while it is loading.
   int64_t base = self.seeking ? self.seekTargetTime : [self mediaTime];
+  if (self.rescuingSeek) { base = self.queuedSeekTarget ? self.queuedSeekTarget.longLongValue : self.reloadTime; }
   if (self.videoResuming && self.videoResumeDeferredTime) { base = self.videoResumeDeferredTime.longLongValue; }
   [self seekToTime:base + offset completion:completion];
 }
@@ -4036,6 +4175,13 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 }
 - (void)seekToTime:(int64_t)requestedTarget completion:(dispatch_block_t)completion {
   if ([self isLive]) { completion(); return; }
+  if (self.rescuingSeek && !self.closing) {
+    dispatch_block_t previous = self.queuedSeekCompletion;
+    self.queuedSeekTarget = @(MAX(0,MIN(requestedTarget,[self mediaLength])));
+    self.queuedSeekCompletion = completion;
+    if (previous) { previous(); }
+    return;
+  }
   if (self.aether) {
     if (self.closing || self.reloading || !self.aether.seekable) { completion(); return; }
     int64_t from = [self mediaTime], target = MAX(0,MIN([self mediaLength],requestedTarget));
@@ -4065,7 +4211,13 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if (self.closing || !self.transportSeekable) { completion(); return; }
   [NeoVLCFrameTap clearARIBView:self.movieView];
   [self sampleHistory]; [self.history flush];
-  [self completeSeek:self.seekGeneration failed:NO];
+  if (self.tsPositionPending && self.seeking) {
+    // The existing TS completion gate correctly rejects a stale seek, but the
+    // superseded PiP gesture must still receive its completion exactly once.
+    dispatch_block_t superseded = self.seekCompletion;
+    self.seekCompletion = nil;
+    if (superseded) { dispatch_async(dispatch_get_main_queue(), superseded); }
+  } else { [self completeSeek:self.seekGeneration failed:NO]; }
   int64_t length = [self mediaLength];
   int64_t target = MAX(0, requestedTarget);
   if (length > 0) { target = MIN(length, target); }
@@ -4090,6 +4242,9 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     if (weakSelf.seekGeneration != generation || !weakSelf.seeking || weakSelf.closing) { return; }
     BOOL wasRestoring = weakSelf.restoringReload;
     [NeoPlaybackDiagnostics record:@"seek.timeout" fields:@{@"restart": @(!wasRestoring), @"targetMs": @(target)}];
+    if ([weakSelf isStreaming] && !weakSelf.reloading && !weakSelf.videoResuming) {
+      [weakSelf rescueStreamingSeek:@"deadline"]; return;
+    }
     [weakSelf completeSeek:generation failed:YES];
     if (wasRestoring) { return; }
     // Re-open the same Range endpoint at the requested time. Keep PiP alive;
@@ -4148,6 +4303,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if (!self.seeking || generation != self.seekGeneration) { return; }
   if (!failed && self.tsPositionPending) { return; }
   if (failed && self.tsPositionPending) {
+    self.videoOutputView.hidden = NO;
     self.tsPositionPending = NO; [self.tsPositionTimer invalidate]; self.tsPositionTimer = nil;
     [NeoVLCFrameTap bindFrameArrival:self.movieView handler:nil];
   }

@@ -507,7 +507,11 @@ jobs:
           python3 -u scripts/ts-resume-smoke.py || ts_result=$?
           mpeg_result=0
           python3 -u scripts/ts-resume-smoke.py mpeg2 || mpeg_result=$?
-          test "$hls_result" = 0 && test "$ts_result" = 0 && test "$mpeg_result" = 0
+          rescue_result=0
+          python3 -u scripts/streaming-smoke.py rescue || rescue_result=$?
+          skew_result=0
+          python3 -u scripts/ts-resume-smoke.py mpeg2 skew || skew_result=$?
+          test "$hls_result" = 0 && test "$ts_result" = 0 && test "$mpeg_result" = 0 && test "$rescue_result" = 0 && test "$skew_result" = 0
       - name: Check native playback and iPhone UI
         id: iphone-checks
         if: ${{ inputs.check_scope != 'zoom-font' && inputs.check_scope != 'ts-comments' && inputs.check_scope != 'recovery-ui' && inputs.check_scope != 'streaming' && inputs.check_scope != 'encoded-seek' && inputs.check_scope != 'av1-decoder' && inputs.check_scope != 'startup-preroll' && inputs.check_scope != 'aether-compare' && inputs.check_scope != 'avplayer-compare' && inputs.check_scope != 'aether-seek' && inputs.check_scope != 'decode-trial' && inputs.check_scope != 'checkpoint-trial' && inputs.check_scope != 'checkpoint-player' && inputs.check_scope != 'checkpoint-analysis' && inputs.check_scope != 'aether-connected' && inputs.check_scope != 'aether-recovery' && inputs.check_scope != 'live' && inputs.check_scope != 'player-feedback' }}
