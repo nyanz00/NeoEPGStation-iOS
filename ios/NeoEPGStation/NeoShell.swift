@@ -1191,6 +1191,7 @@ final class NeoShell: UIViewController, UIGestureRecognizerDelegate, UINavigatio
       "channelId": recording.channelId ?? 0, "channelName": recording.channelName ?? recording.channelId.flatMap { channels[$0] } ?? "",
       "name": recording.name, "startAt": recording.startAt, "endAt": recording.endAt, "isRecording": recording.isRecording,
       "description": recording.description ?? "", "extended": recording.extended ?? "", "ruleId": recording.ruleId ?? 0]
+    controller.recordingAudio = NeoRecordingAudio(api:api,fileID:file.id,user:user)
     controller.annictTracker = NeoAnnictPlayback(api:api,recordingID:recording.id)
     if let mode = streaming {
       let qualities = serverConfig?.streamingQualities(file.type) ?? []

@@ -67,7 +67,7 @@ on:
         required: false
         default: all
         type: choice
-        options: [all, recorded, pagination, detail, record-actions, detail-actions, play-popup, list-actions, drop-dialog, menu, settings, gestures, navigation, recording-features, captions, gop-benchmark, recorded-fixes, recording-actions, detail-tools, recorded-bulk, encode, program-search]
+        options: [all, recorded, pagination, detail, record-actions, detail-actions, play-popup, list-actions, drop-dialog, menu, settings, gestures, navigation, recording-features, captions, gop-benchmark, recorded-fixes, recording-actions, detail-tools, recorded-bulk, encode, program-search, audio-tracks]
 
 permissions:
   contents: read
@@ -394,9 +394,14 @@ jobs:
           python3 -u scripts/aether-comparison-smoke.py || comparison_failed=1
           python3 -u scripts/encoded-seek-smoke.py --startup || comparison_failed=1
           exit "$comparison_failed"
+      - name: Check comment taps and recorded audio switching in VLC and Aether
+        if: ${{ !cancelled() && steps.simulator-build.outcome == 'success' && inputs.check_scope == 'player-feedback' && inputs.ui_stage == 'audio-tracks' }}
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          python3 -u scripts/audio-track-smoke.py
       - name: Check player feedback interactions
         id: player-feedback-checks
-        if: ${{ !cancelled() && steps.simulator-build.outcome == 'success' && inputs.check_scope == 'player-feedback' && !contains(fromJSON('["navigation","recording-features","captions","gop-benchmark","recorded-fixes","recording-actions","detail-tools","recorded-bulk","encode","program-search"]'), inputs.ui_stage) }}
+        if: ${{ !cancelled() && steps.simulator-build.outcome == 'success' && inputs.check_scope == 'player-feedback' && !contains(fromJSON('["navigation","recording-features","captions","gop-benchmark","recorded-fixes","recording-actions","detail-tools","recorded-bulk","encode","program-search","audio-tracks"]'), inputs.ui_stage) }}
         run: python3 -u scripts/player-feedback-smoke.py
       - name: Check immediate navigation swipes on iPhone and iPad
         id: navigation-checks
@@ -432,7 +437,7 @@ jobs:
         run: python3 -u scripts/simulator-smoke.py --detail-tools-only
       - name: Check live station UI, raw/transcoded TS, comments, switching and reconnect
         id: live-checks
-        if: ${{ !cancelled() && steps.simulator-build.outcome == 'success' && contains(fromJSON('["live","player-feedback"]'), inputs.check_scope) && !contains(fromJSON('["navigation","recording-features","captions","gop-benchmark","recorded-fixes","recording-actions","detail-tools","recorded-bulk","encode","program-search"]'), inputs.ui_stage) }}
+        if: ${{ !cancelled() && steps.simulator-build.outcome == 'success' && contains(fromJSON('["live","player-feedback"]'), inputs.check_scope) && !contains(fromJSON('["navigation","recording-features","captions","gop-benchmark","recorded-fixes","recording-actions","detail-tools","recorded-bulk","encode","program-search","audio-tracks"]'), inputs.ui_stage) }}
         run: python3 -u scripts/live-smoke.py
       - name: Check recorded PLAY remains separate from live transport
         id: live-recorded-regression

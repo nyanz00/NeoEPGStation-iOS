@@ -1,5 +1,64 @@
 import UIKit
 
+#if targetEnvironment(simulator)
+@MainActor private enum NeoAudioSmoke {
+  static func run(_ player: NeoPlayerController, initial: Int) {
+    var phase = 0
+    var baseline = 0.0
+    var actionTime: TimeInterval = 0
+    var stableSince: TimeInterval = 0
+    let started = ProcessInfo.processInfo.systemUptime
+    var checks = NeoPlayerChrome.audioPanelChecks()
+    var observations: [[String: Any]] = []
+    let other = 1 - initial
+    func poll() {
+      let now = ProcessInfo.processInfo.systemUptime
+      let state = player.audioSmokeState()
+      let count = (state["count"] as? NSNumber)?.intValue ?? 0
+      let selected = (state["selected"] as? NSNumber)?.intValue ?? -1
+      let busy = (state["busy"] as? NSNumber)?.boolValue ?? true
+      let playing = (state["playing"] as? NSNumber)?.boolValue ?? false
+      let time = (state["time"] as? NSNumber)?.doubleValue ?? 0
+      let ready = count >= 2 && !busy
+      func observe() {
+        observations.append(["phase": phase, "count": count, "selected": selected,
+          "busy": busy, "playing": playing, "time": time])
+      }
+      switch phase {
+      case 0 where ready && selected == initial && playing && time > 1:
+        observe(); checks["initialSelectionPlaying"] = true
+        baseline = time; actionTime = now; phase = 1; player.audioSmokeSelect(other)
+      case 1 where ready && selected == other && playing && time >= baseline + 0.7:
+        observe(); checks["switchWhilePlaying"] = time <= baseline + (now - actionTime) + 2
+        baseline = time; actionTime = now; phase = 2; player.audioSmokeSelect(initial)
+      case 2 where ready && selected == initial && playing && time >= baseline + 0.7:
+        observe(); checks["switchBackWhilePlaying"] = time <= baseline + (now - actionTime) + 2
+        phase = 3; player.audioSmokePause()
+      case 3 where ready && !playing:
+        observe(); checks["pausedBeforeSwitch"] = true
+        baseline = time; phase = 4; player.audioSmokeSelect(other)
+      case 4 where ready && selected == other && !playing:
+        if stableSince == 0 { stableSince = now }
+        if now - stableSince >= 1.5 {
+          observe(); checks["pausedSwitchPreservesPosition"] = abs(time - baseline) < 2
+          checks["pausedSwitchStaysPaused"] = true
+          NeoPiPSmoke.save("audio-track-smoke", ["success": checks.values.allSatisfy { $0 }, "checks": checks, "observations": observations])
+          return
+        }
+      default:
+        if phase == 4 { stableSince = 0 }
+      }
+      if now - started > 95 {
+        observe(); NeoPiPSmoke.save("audio-track-smoke", ["success": false, "checks": checks, "observations": observations, "error": "timeout"])
+        return
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: poll)
+    }
+    poll()
+  }
+}
+#endif
+
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
   var window: UIWindow?
@@ -20,6 +79,27 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     let window = UIWindow(frame: UIScreen.main.bounds)
     window.rootViewController = NeoShell(); self.window = window; window.makeKeyAndVisible()
 #if targetEnvironment(simulator)
+    if let raw = ProcessInfo.processInfo.environment["NEO_EPG_AUDIO_SMOKE"],
+       let base = URL(string: raw), let host = window.rootViewController {
+      let env = ProcessInfo.processInfo.environment
+      let mode = env["NEO_EPG_AUDIO_MODE"] ?? "vlc"
+      let initial = Int(env["NEO_EPG_AUDIO_INITIAL"] ?? "0") ?? 0
+      UserDefaults.standard.set(false, forKey: "player.comments.enabled")
+      NeoSubtitlePreference.save("")
+      DispatchQueue.main.asyncAfter(deadline: .now()+1) {
+        let player = NeoPlayerController(url: base.appendingPathComponent("api/videos/1"), title: "Synthetic audio tracks", username: "", password: "", networkCaching: 500)
+        player.recordingAudio = NeoRecordingAudio(api:NeoAPI(base:base),fileID:1,user:"1")
+        player.initialPosition = 10
+        if mode == "aether" || mode == "hls-aether" { player.aetherOptions = [:] }
+        var context: [String: Any] = ["baseURL": raw, "videoFileId": 1, "id": 1, "user": "1", "videoFileType": "encoded", "disableHistory": true]
+        if mode.hasPrefix("hls") {
+          context["streaming"] = true; context["streamMode"] = 0; context["streamQualities"] = ["Synthetic"]
+        }
+        player.recordingContext = context; player.modalPresentationStyle = .fullScreen
+        host.present(player, animated: false) { NeoAudioSmoke.run(player, initial: initial) }
+      }
+      return true
+    }
     if ProcessInfo.processInfo.environment["NEO_EPG_GOP_BATCH"] == "1" {
       DispatchQueue.main.asyncAfter(deadline:.now()+0.8) {
         let directory = NeoPiPSmoke.directory

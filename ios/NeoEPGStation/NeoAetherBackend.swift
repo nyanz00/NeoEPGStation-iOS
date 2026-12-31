@@ -112,6 +112,17 @@ final class NeoAetherBackend: NSObject {
   private let caption = UIImageView()
   private let ass = NeoASSSubtitleRenderer()
   private var engine: AetherEngine?
+  @objc var audioTrackCount: Int { engine?.audioTracks.count ?? 0 }
+  @objc var selectedAudioOrdinal: Int {
+    guard let engine else { return -1 }
+    return engine.audioTracks.sorted { $0.id < $1.id }.firstIndex { $0.id == engine.activeAudioTrackIndex } ?? -1
+  }
+  @objc(selectAudioOrdinal:) func selectAudioOrdinal(_ ordinal: Int) {
+    guard let engine else { return }
+    let tracks = engine.audioTracks.sorted { $0.id < $1.id }
+    guard tracks.indices.contains(ordinal) else { return }
+    engine.selectAudioTrack(index:tracks[ordinal].id)
+  }
   private var sourceURL: URL?
   private var subscriptions = Set<AnyCancellable>()
   private var task: Task<Void, Never>?, seekTask: Task<Void, Never>?, aheadTask: Task<Void, Never>?

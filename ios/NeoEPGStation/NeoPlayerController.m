@@ -275,6 +275,11 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 @property (nonatomic) BOOL resumeAfterInterruption;
 @property (nonatomic) NeoPlaybackCache *rewindCache;
 @property (nonatomic) NeoStreamingSession *streamingSession;
+@property (nonatomic) NSInteger audioOrdinal;
+@property (nonatomic) NSInteger pendingAudio;
+@property (nonatomic) BOOL persistAudio;
+@property (nonatomic) BOOL restoreAudio;
+@property (nonatomic) CFTimeInterval audioDeadline;
 @property (nonatomic) NeoStreamingClock *streamClock;
 @property (nonatomic) NeoLiveCoordinator *live;
 @property (nonatomic) NSTimer *liveRetryTimer;
@@ -638,6 +643,22 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     self.gopRun = [[NeoGOPPlaybackRun alloc] initWithPlayer:self configuration:self.gopBenchmarkConfiguration];
   }
   if ([self isLive]) { [self startLive]; return; }
+  self.audioOrdinal = self.pendingAudio = -1;
+  if (self.recordingAudio) {
+    [self.recordingAudio load:^{
+      if (!weakSelf || weakSelf.closing) { return; }
+      weakSelf.audioOrdinal = weakSelf.recordingAudio.preferred;
+      weakSelf.restoreAudio = ![weakSelf isStreaming];
+      if ([weakSelf isStreaming]) { [weakSelf startRecordedInput]; }
+    }];
+    // HLS needs the requested audio before its first playlist. PLAY can start immediately.
+    if ([self isStreaming]) { return; }
+  }
+  [self startRecordedInput];
+}
+
+- (void)startRecordedInput {
+  __weak typeof(self) weakSelf = self;
   if (!self.aether && ![self.recordingContext[@"videoFileType"] isEqual:@"ts"]) {
     self.ordinaryRenderer = [NeoASSSubtitleRenderer new]; self.ordinaryFiles = [NSMutableDictionary new]; self.ordinarySelected = -1;
     self.ordinaryCaption = [[UIImageView alloc] initWithFrame:self.movieView.bounds];
@@ -770,6 +791,8 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     if (mode < 0 || mode >= qualities.count) { completion(nil, @"配信の画質設定がありません。"); return; }
     self.streamingSession = [[NeoStreamingSession alloc] initWithSource:self.sourceURL
       ts:[self.recordingContext[@"videoFileType"] isEqual:@"ts"] mode:mode quality:qualities[mode] username:self.username password:self.password];
+    NSInteger ordinal = self.pendingAudio >= 0 ? self.pendingAudio : self.audioOrdinal;
+    if (ordinal >= 0) { self.streamingSession.audioIndex = @(ordinal); }
     self.streamingSession.onChange = ^{ [weakSelf updateControls]; };
     self.streamingSession.onTransportFailure = ^{
       if (!weakSelf || weakSelf.closing || weakSelf.reloading || weakSelf.networkReloadWaiting) { return; }
@@ -1048,6 +1071,108 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [NSUserDefaults.standardUserDefaults setInteger:[context[@"liveMode"] integerValue] forKey:@"live.mode"];
   self.wantsPlayback = YES; self.liveAttempts = 0; [self startLive]; return YES;
 }
+- (void)retireAudioStream {
+  self.streamingSession.onChange = nil; self.streamingSession.onTransportFailure = nil;
+  [self.streamingSession close]; self.streamingSession = nil;
+}
+
+- (BOOL)audioBusy {
+  return self.pendingAudio >= 0 || !self.inputBufferReady || self.reloading || self.seeking ||
+    self.scrubbing || self.playbackFailed || self.closing || self.tsPositionPending;
+}
+
+- (NSInteger)activeAudioOrdinal {
+  if ([self isStreaming]) { return self.audioOrdinal; }
+  if (self.aether) { return self.aether.selectedAudioOrdinal; }
+  NSInteger ordinal = 0;
+  for (VLCMediaPlayerTrack *track in self.player.audioTracks) {
+    if (track.isSelected) { return ordinal; }
+    ordinal++;
+  }
+  return -1;
+}
+
+- (void)finishAudioChange:(BOOL)success {
+  NSInteger ordinal = self.pendingAudio;
+  self.pendingAudio = -1;
+  if (self.closing || ordinal < 0) { return; }
+  if (!success) {
+    [self.chrome showTransientNotice:@"音声を切り替えられませんでした。"];
+    return;
+  }
+  self.audioOrdinal = ordinal;
+  if (self.persistAudio) {
+    __weak typeof(self) weakSelf = self;
+    [self.recordingAudio save:ordinal failure:^{
+      if (!weakSelf.closing) { [weakSelf.chrome showTransientNotice:@"音声の選択を保存できませんでした。"]; }
+    }];
+  }
+}
+
+- (void)changeAudio:(NSInteger)ordinal persist:(BOOL)persist {
+  if ([self audioBusy] || ordinal < 0 || ordinal >= self.recordingAudio.labels.count) { return; }
+  if (ordinal == [self activeAudioOrdinal]) { return; }
+  if (![self isStreaming]) {
+    NSUInteger count = self.aether ? self.aether.audioTrackCount : self.player.audioTracks.count;
+    if (count != self.recordingAudio.labels.count) { return; }
+  }
+  self.pendingAudio = ordinal; self.persistAudio = persist;
+  self.audioDeadline = CACurrentMediaTime()+15;
+  [self.chrome updateAudioTracks:self.recordingAudio.labels selected:self.audioOrdinal busy:YES];
+  if ([self isStreaming]) {
+    int64_t target = [self mediaTime];
+    BOOL playing = self.wantsPlayback;
+    [self retireAudioStream];
+    __weak typeof(self) weakSelf = self;
+    [self reloadPlaybackAtTime:target completion:^{
+      typeof(self) owner = weakSelf;
+      if (!owner || owner.closing || owner.pendingAudio != ordinal) { return; }
+      BOOL failed = owner.playbackFailed || owner.lastSeekFailed;
+      [owner finishAudioChange:!failed];
+      if (failed) {
+        [owner retireAudioStream];
+        [owner setPlaybackIntent:playing];
+        [owner reloadPlaybackAtTime:target completion:nil];
+      }
+    }];
+  } else if (self.aether) {
+    [self.aether selectAudioOrdinal:ordinal];
+  } else {
+    NSArray<VLCMediaPlayerTrack *> *tracks = self.player.audioTracks;
+    if (tracks.count == self.recordingAudio.labels.count) { tracks[ordinal].selectedExclusively = YES; }
+    else { [self finishAudioChange:NO]; }
+  }
+}
+
+- (void)chooseAudio:(NSInteger)ordinal { [self changeAudio:ordinal persist:YES]; }
+
+- (void)syncAudio {
+  NSArray *labels = self.recordingAudio.labels;
+  if (labels.count < 2 || self.reloading) { return; }
+  if (![self isStreaming]) {
+    NSInteger active = [self activeAudioOrdinal];
+    NSUInteger count = self.aether ? self.aether.audioTrackCount : self.player.audioTracks.count;
+    if (self.pendingAudio >= 0) {
+      if (active == self.pendingAudio && !self.playbackFailed && self.inputBufferReady &&
+          (!self.aether || (!self.aether.buffering && self.aether.ready))) {
+        [self finishAudioChange:YES];
+      } else if (self.playbackFailed || CACurrentMediaTime() > self.audioDeadline) {
+        [self finishAudioChange:NO];
+        self.audioOrdinal = active;
+      }
+    }
+    if (count != labels.count || active < 0) {
+      [self.chrome updateAudioTracks:@[] selected:-1 busy:YES]; return;
+    }
+    if (self.restoreAudio && ![self audioBusy]) {
+      self.restoreAudio = NO;
+      [self changeAudio:self.audioOrdinal persist:NO];
+    }
+    if (![self audioBusy]) { self.audioOrdinal = active; }
+  }
+  [self.chrome updateAudioTracks:labels selected:self.audioOrdinal busy:[self audioBusy]];
+}
+
 - (void)performPlayerAction:(NSString *)action {
   if (self.gopRun.active) { [self.gopRun cancel:@"manual-player-input"]; }
   if (self.closing) { return; }
@@ -1119,13 +1244,14 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [self.streamingSession setAhead:ahead ?: 2 rewind:rewind];
     [self reloadPlayback];
   }
+  else if ([action hasPrefix:@"audio:"]) { [self chooseAudio:[action substringFromIndex:6].integerValue]; }
   else if ([action hasPrefix:@"quality:"] && [self isStreaming]) {
     NSInteger mode = [action substringFromIndex:8].integerValue;
     NSArray *qualities = self.recordingContext[@"streamQualities"];
-    if (self.reloading || mode < 0 || mode >= qualities.count || [qualities[mode] length] == 0 || mode == [self.recordingContext[@"streamMode"] integerValue]) { [self.chrome updateStreamQuality:[self.recordingContext[@"streamMode"] integerValue]]; return; }
+    if (!self.streamingSession || self.reloading || mode < 0 || mode >= qualities.count || [qualities[mode] length] == 0 || mode == [self.recordingContext[@"streamMode"] integerValue]) { [self.chrome updateStreamQuality:[self.recordingContext[@"streamMode"] integerValue]]; return; }
     int64_t target = [self mediaTime];
     NSMutableDictionary *context = [self.recordingContext mutableCopy]; context[@"streamMode"] = @(mode); self.recordingContext = context;
-    [self.streamingSession close]; self.streamingSession.onChange = nil; self.streamingSession.onTransportFailure = nil; self.streamingSession = nil;
+    [self retireAudioStream];
     [NSUserDefaults.standardUserDefaults setInteger:mode forKey:[@"player.streaming.mode." stringByAppendingString:self.recordingContext[@"videoFileType"]]];
     [self reloadPlaybackAtTime:target completion:nil];
   }
@@ -1221,6 +1347,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   NSInteger generation = ++self.reloadGeneration;
   [self sampleHistory]; [self.history flush];
   self.reloadTime = MAX(0, time); self.reloadPlaying = self.wantsPlayback;
+  if (![self isStreaming] && self.recordingAudio) { self.restoreAudio = YES; }
   self.reloadCompletion = completion;
   self.transportSuspended = NO; self.playbackFailed = NO;
   // Prevent a cancelled seek from issuing play/pause to the input being retired.
@@ -1238,7 +1365,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     [self prepareStreamingAt:self.reloadTime/1000.0 completion:^(NSURL *url, NSString *message) {
       if (!weakSelf || weakSelf.closing || !weakSelf.reloading || weakSelf.reloadGeneration != generation) { return; }
       if (!url) {
-        if (weakSelf.streamingSession.retryableFailure) { [weakSelf waitForStreamingNetwork]; }
+        if (weakSelf.pendingAudio < 0 && weakSelf.streamingSession.retryableFailure) { [weakSelf waitForStreamingNetwork]; }
         else { weakSelf.playbackFailureMessage = message; [weakSelf finishReload:YES]; [weakSelf showControls]; }
         return;
       }
@@ -2140,6 +2267,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   if ([self isLive]) { [self updateLiveControls]; return; }
   if (self.aether && self.reloading) { [self updateLoadingState]; [self updateNowPlaying]; return; }
   if (self.closing) { return; }
+  [self syncAudio];
   [self checkNetworkFlow];
   [self restoreReloadIfReady];
   [self applyPlaybackIntent];
@@ -3000,6 +3128,14 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (void)runLiveProbeWithCompletion:(void (^)(NSDictionary<NSString *, id> *))completion {
   [self pollLiveProbe:0 checks:[NSMutableDictionary new] completion:completion];
 }
+- (NSDictionary<NSString *, id> *)audioSmokeState {
+  return @{@"count": @(self.recordingAudio.labels.count), @"selected": @([self activeAudioOrdinal]),
+    @"busy": @([self audioBusy] || (![self isStreaming] && self.restoreAudio)),
+    @"playing": @(self.transportState == VLCMediaPlayerStatePlaying), @"time": @([self mediaTime]/1000.0)};
+}
+- (void)audioSmokeSelect:(NSInteger)index { [self performPlayerAction:[NSString stringWithFormat:@"audio:%ld",(long)index]]; }
+- (void)audioSmokePause { [self setPlaybackIntent:NO]; }
+
 - (void)runCommentChoiceProbeWithCompletion:(void (^)(NSDictionary<NSString *, id> *))completion {
   __block NSInteger attempts = 0; __block NSTimer *timer;
   timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *probe) {

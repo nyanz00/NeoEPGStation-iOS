@@ -45,6 +45,75 @@ private final class NeoZoomHaptics {
 
 private final class NeoPlayerCommentButton: UIButton {
   var onActivate: (() -> Bool)?
+  var onSingle: (() -> Void)?, onDouble: (() -> Void)?, onHold: (() -> Void)?
+  private var pendingTap: DispatchWorkItem?, holdWork: DispatchWorkItem?
+  private var firstUp: TimeInterval?
+  private var secondTap = false, held = false
+  private let doubleInterval: TimeInterval = 0.18
+
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    guard super.beginTracking(touch, with: event) else { return false }
+    beginPress(at: touch.timestamp)
+    return true
+  }
+  private func beginPress(at now: TimeInterval) {
+    secondTap = firstUp.map { now - $0 <= doubleInterval } ?? false
+    if secondTap { clearPendingTap() }
+    else if pendingTap != nil {
+      clearPendingTap(); onSingle?()
+    }
+    held = false
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.held = true; self.onHold?()
+    }
+    holdWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+  }
+  override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+    defer { super.endTracking(touch, with: event) }
+    endPress(inside: touch.map { bounds.contains($0.location(in: self)) } ?? false, at: touch?.timestamp ?? 0)
+  }
+  private func endPress(inside: Bool, at now: TimeInterval) {
+    holdWork?.cancel(); holdWork = nil
+    guard inside, !held else { secondTap = false; return }
+    if secondTap { secondTap = false; onDouble?(); return }
+    firstUp = now
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingTap = nil; self.firstUp = nil
+      if self.isEnabled { self.onSingle?() }
+    }
+    pendingTap = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + doubleInterval, execute: work)
+  }
+#if targetEnvironment(simulator)
+  static func smokeTapTiming() -> Bool {
+    let button = NeoPlayerCommentButton(type: .system)
+    var singles = 0, doubles = 0
+    button.onSingle = { singles += 1 }; button.onDouble = { doubles += 1 }
+    button.beginPress(at: 10); button.endPress(inside: true, at: 10.05)
+    let deferred = singles == 0 && button.pendingTap != nil
+    // A second press inside the window remains a double tap even when released later.
+    button.beginPress(at: 10.20); button.endPress(inside: true, at: 10.40)
+    let doubled = singles == 0 && doubles == 1 && button.pendingTap == nil
+    button.beginPress(at: 20); button.endPress(inside: true, at: 20.05)
+    let work = button.pendingTap
+    work?.perform(); work?.cancel()
+    return deferred && doubled && singles == 1 && doubles == 1
+  }
+#endif
+  override func cancelTracking(with event: UIEvent?) {
+    holdWork?.cancel(); holdWork = nil; secondTap = false; held = false
+    super.cancelTracking(with: event)
+  }
+  private func clearPendingTap() {
+    pendingTap?.cancel(); pendingTap = nil; firstUp = nil
+  }
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { clearPendingTap(); holdWork?.cancel(); holdWork = nil }
+  }
 
   override func accessibilityActivate() -> Bool {
     onActivate?() ?? false
@@ -135,6 +204,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   private var settingsCategory = "general"
   private weak var commentOverlay: NeoCommentOverlay?
   private var subtitleTracks: [[String: Any]] = []
+  private var audioLabels: [String] = [], selectedAudio = -1, audioBusy = false
   private let commentToggle = UISwitch(), commentSize = UISlider(), commentOpacity = UISlider()
   private let commentSizeLabel = NeoStyle.label(), commentOpacityLabel = NeoStyle.label()
   private let commentStatus = NeoStyle.label(size: 12, muted: true), commentStats = NeoStyle.label(size: 12, muted: true)
@@ -305,8 +375,10 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     panelHeader.addSubview(panelTitle); panelHeader.addSubview(panelClose)
     configure(panelClose, icon: "Close", label: "パネルを閉じる", action: "panel-close")
     settingsTabDivider.backgroundColor = NeoStyle.border; settingsTabs.addSubview(settingsTabDivider)
-    for (id, label) in [("general", "全般"), ("comments", "コメント"), ("subtitles", "字幕")] {
+    for (id, label) in [("general", "全般"), ("comments", "コメント"), ("subtitles", "字幕/音声")] {
       let button = NeoStyle.button(label) { [weak self] in self?.showSettings(id) }
+      button.titleLabel?.adjustsFontSizeToFitWidth = true
+      button.titleLabel?.minimumScaleFactor = 0.8
       button.accessibilityIdentifier = "player-settings-" + id
       settingsTabs.addSubview(button); categoryButtons.append(button)
     }
@@ -397,15 +469,9 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     ]
     updateCommentButton(enabled: NeoViewingPreferences.commentsEnabled)
 
-    let tap = UITapGestureRecognizer(target: self, action: #selector(tapCommentButton))
-    let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapCommentButton))
-    doubleTap.numberOfTapsRequired = 2
-    let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdCommentButton(_:)))
-    tap.require(toFail: doubleTap)
-    tap.require(toFail: hold)
-    doubleTap.require(toFail: hold)
-    let gestures: [UIGestureRecognizer] = [tap, doubleTap, hold]
-    gestures.forEach(commentControl.addGestureRecognizer)
+    commentControl.onSingle = { [weak self] in self?.tapCommentButton() }
+    commentControl.onDouble = { [weak self] in self?.doubleTapCommentButton() }
+    commentControl.onHold = { [weak self] in self?.openCommentSettings() }
   }
   private func updateCommentButton(enabled: Bool) {
     let value = enabled ? "表示中" : "非表示"
@@ -432,9 +498,6 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     guard commentControl.isEnabled else { return false }
     perform("comments-settings")
     return true
-  }
-  @objc private func holdCommentButton(_ gesture: UILongPressGestureRecognizer) {
-    if gesture.state == .began { openCommentSettings() }
   }
   private func playerIcon(_ name: String, side: CGFloat) -> UIImage {
     UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
@@ -465,6 +528,7 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
   @objc func configure(_ context: [String: Any]) {
     self.context = context; channel.text = context["channelName"] as? String; updateSubtitleButton(); renderPanel()
     if isLive {
+      categoryButtons[2].setTitle("字幕", for:.normal)
       title.text = context["name"] as? String; tabButtons[1].caption.text = "放送局"; tabButtons[1].accessibilityLabel = "放送局"
       tabButtons[1].glyph.image = NeoIcon.image("LiveTvOutlined"); ruleButton.accessibilityLabel = "放送局"
       timeButton.accessibilityLabel = "ライブへ戻る"; updateTime(); setNeedsLayout()
@@ -1071,6 +1135,12 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     guard key != subtitleKey else { return }; subtitleKey = key
     if tab == "settings" && settingsCategory == "subtitles" { renderPanel() }
   }
+  @objc(updateAudioTracks:selected:busy:)
+  func updateAudioTracks(_ labels: [String], selected: Int, busy: Bool) {
+    guard audioLabels != labels || selectedAudio != selected || audioBusy != busy else { return }
+    audioLabels = labels; selectedAudio = selected; audioBusy = busy
+    if tab == "settings" && settingsCategory == "subtitles" { renderPanel() }
+  }
   private func updateSubtitleButton() {
     let selected = subtitleTracks.contains { $0["selected"] as? Bool == true }
     subtitleButton.setImage(NeoIcon.image(usesARIBToggle && selected ? "Subtitles" : "SubtitlesOutlined"),for:.normal)
@@ -1078,17 +1148,18 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     subtitleButton.accessibilityLabel = usesARIBToggle ? "字幕を"+(selected ? "無効" : "有効")+"にする" : "字幕"
     subtitleButton.isEnabled = !comparisonMode && (!usesARIBToggle || !subtitleTracks.isEmpty)
   }
-  private func settingChoice(_ name: String, selected: Bool, action: @escaping () -> Void) -> UIButton {
+  private func settingChoice(_ name: String, selected: Bool, icon: String? = nil, action: @escaping () -> Void) -> UIButton {
     let button = NeoStyle.button(name, action: action)
     button.contentHorizontalAlignment = .leading
     var config = UIButton.Configuration.plain(); config.title = name
-    config.image = selected ? UIImage(systemName: "checkmark.circle") : NeoIcon.image("SubtitlesOutlined"); config.imagePadding = 10
+    config.image = selected ? UIImage(systemName: "checkmark.circle") : (icon.flatMap { UIImage(systemName: $0) } ?? NeoIcon.image("SubtitlesOutlined")); config.imagePadding = 10
     config.baseForegroundColor = selected ? NeoStyle.accent : .white
     config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
     config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in var a = a; a.font = .systemFont(ofSize: 14); return a }
     config.background.backgroundColor = selected ? NeoStyle.accent.withAlphaComponent(0.16) : NeoStyle.background
     config.background.strokeColor = selected ? NeoStyle.accent : NeoStyle.border; config.background.strokeWidth = 1; config.background.cornerRadius = 6
     button.configuration = config; button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+    button.titleLabel?.numberOfLines = 0; button.titleLabel?.textAlignment = .left
     return button
   }
   private func buildSubtitleSettings() {
@@ -1098,6 +1169,21 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     for track in subtitleTracks {
       guard let index = track["index"] as? Int else { continue }
       stack.addArrangedSubview(settingChoice(track["name"] as? String ?? "字幕", selected: track["selected"] as? Bool == true) { [weak self] in self?.onAction?("subtitle:\(index)") })
+    }
+    if audioLabels.count > 1 {
+      let divider = UIView(); divider.backgroundColor = NeoStyle.border
+      divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+      stack.addArrangedSubview(divider)
+      append("音声", size: 16, bold: true)
+      for (index, label) in audioLabels.enumerated() {
+        let choice = settingChoice(label, selected: selectedAudio == index, icon: "speaker.wave.2") { [weak self] in
+          guard let self, !self.audioBusy, self.selectedAudio != index else { return }
+          self.onAction?("interaction"); self.onAction?("audio:\(index)")
+        }
+        choice.isEnabled = !audioBusy
+        choice.accessibilityTraits = selectedAudio == index ? [.button, .selected] : .button
+        stack.addArrangedSubview(choice)
+      }
     }
   }
   private func setDrawer(_ open: Bool) {
@@ -1509,8 +1595,32 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
       "centralLoadingIgnoresHUDVisibility": loadingCenter, "spinnerReplacesCentralPlay": aligned,
       "numericPlaybackLogExportsJSON": logValid]) { _, new in new }
   }
+  private func checkAudioChoices(_ routed: () -> Bool) -> Bool {
+    updateAudioTracks(["音声 1 / 日本語", "音声 2 / 英語"], selected: 0, busy: false)
+    let audioChoices = stack.arrangedSubviews.suffix(2).compactMap { $0 as? UIButton }
+    let audioSelection = audioChoices.count == 2 && audioChoices[0].accessibilityTraits.contains(.selected)
+      && !audioChoices[1].accessibilityTraits.contains(.selected)
+    audioChoices.last?.sendActions(for: .touchUpInside)
+    let audioRouted = routed()
+    updateAudioTracks(["音声 1 / 日本語", "音声 2 / 英語"], selected: 1, busy: true)
+    let audioDisabled = stack.arrangedSubviews.suffix(2).compactMap { $0 as? UIButton }.allSatisfy { !$0.isEnabled }
+    updateAudioTracks(["音声 1"], selected: 0, busy: false)
+    let singleAudioHidden = !stack.arrangedSubviews.contains { ($0 as? UILabel)?.text == "音声" }
+    return audioSelection && audioRouted && audioDisabled && singleAudioHidden && categoryButtons[2].title(for: .normal) == "字幕/音声"
+  }
+  static func audioPanelChecks() -> [String:Bool] {
+    let chrome = NeoPlayerChrome(title:"Audio")
+    defer { chrome.shutdown() }
+    chrome.frame = CGRect(x:0,y:0,width:390,height:844)
+    var actions = [String]()
+    chrome.onAction = { actions.append($0) }
+    chrome.showSettings("subtitles")
+    let choices = chrome.checkAudioChoices { actions.contains("audio:1") }
+    return ["commentTapTiming":NeoPlayerCommentButton.smokeTapTiming(), "audioChoices":choices]
+  }
   private func runSettingsChecks() -> [String: Bool] {
     let oldTracks = subtitleTracks, oldCategory = settingsCategory, handler = onAction
+    let oldAudio = audioLabels, oldSelectedAudio = selectedAudio, oldAudioBusy = audioBusy
     let oldEnabled = commentOverlay?.enabled, oldSize = commentOverlay?.sizeMultiplier, oldOpacity = commentOverlay?.opacity
     var actions: [String] = []; onAction = { actions.append($0) }
     showSettings("comments")
@@ -1535,6 +1645,8 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     let filtered = subtitleTracks.count == 1 && subtitleTracks.first?["index"] as? Int == 3
     (stack.arrangedSubviews.last as? UIButton)?.sendActions(for: .touchUpInside)
     let routed = actions.contains("subtitle:3") && !actions.contains("subtitle:0") && !actions.contains("subtitle:1")
+    let audioChoicesOK = checkAudioChoices { actions.contains("audio:1") }
+    updateAudioTracks(oldAudio, selected: oldSelectedAudio, busy: oldAudioBusy)
     let categories = categoryButtons.map(\.accessibilityIdentifier) == ["player-settings-general", "player-settings-comments", "player-settings-subtitles"]
       && categoryButtons[2].tintColor == NeoStyle.accent && categoryButtons.prefix(2).allSatisfy { $0.tintColor == NeoStyle.muted }
       && categoryButtons[0].frame.maxX == categoryButtons[1].frame.minX && categoryButtons[1].frame.maxX == categoryButtons[2].frame.minX
@@ -1571,7 +1683,9 @@ final class NeoPlayerChrome: UIView, UITableViewDataSource, UITableViewDelegate,
     let shared = drawer.brand.frame.minX == drawer.contentSafeArea.left + 16 && drawer.logo.frame.minX - drawer.brand.frame.maxX == 7
       && drawer.rowHasExpectedLayout(cell)
     onAction = handler; subtitleTracks = oldTracks; subtitleKey = ""; settingsCategory = oldCategory
-    return runDiagnosticsChecks().merging(["retentionDropdown": retentionDropdown, "waitForCommentsSettingPersisted": waitSaved, "settingsStayInPanel": returns, "fixedSettingsCategoryTabs": categories, "settingsBottomTab": settingsTab,
+    return runDiagnosticsChecks().merging(["commentTapTiming": NeoPlayerCommentButton.smokeTapTiming(),
+      "audioChoices": audioChoicesOK,
+      "retentionDropdown": retentionDropdown, "waitForCommentsSettingPersisted": waitSaved, "settingsStayInPanel": returns, "fixedSettingsCategoryTabs": categories, "settingsBottomTab": settingsTab,
       "videoReloadOnlyAtGeneralBottom": reloadAtBottom && reloadRouted && commentsNoReload && subtitlesNoReload,
       "commentPreferencesRestoredInNewPlayer": persisted, "commentPreferencesRetainedAcrossPanels": panelRetained,
       "commentSettingsApplyToComposition": applied, "slidersRetainedDuringUpdates": stable,

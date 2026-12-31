@@ -9,6 +9,7 @@ final class NeoStreamingSession: NSObject, URLSessionTaskDelegate {
   private let queue = DispatchQueue(label: "neo.streaming.segments")
   private let directory = FileManager.default.temporaryDirectory.appendingPathComponent("neo-hls-"+UUID().uuidString)
   private let route = "/"+UUID().uuidString
+  @objc var audioIndex: NSNumber?
   private let sessionID = UUID().uuidString
   private var session: URLSession!, listener: NWListener?, heartbeat: DispatchSourceTimer?
   private var byteStream: NeoHTTPByteStream!
@@ -111,6 +112,7 @@ final class NeoStreamingSession: NSObject, URLSessionTaskDelegate {
       URLQueryItem(name: "ss", value: String(format: "%.3f", position)), URLQueryItem(name: "subtitleIndex", value: "-1"),
       URLQueryItem(name: "startupBufferSegments", value: NeoViewingPreferences.bufferedStart ? "3" : "1"), URLQueryItem(name: "vodSessionId", value: sessionID),
       URLQueryItem(name: "client", value: "ios")]+NeoViewingPreferences.streamQuery
+    if let audioIndex { url.queryItems?.append(URLQueryItem(name:"audioIndex", value:audioIndex.stringValue)) }
     let endpoint = url.url!, generation = epoch
     session.dataTask(with: request(endpoint)) { [weak self] data, response, error in
       guard let self else { return }; self.queue.async {
@@ -400,5 +402,67 @@ final class NeoStreamingSession: NSObject, URLSessionTaskDelegate {
     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
     guard let url = request.url, url.scheme == source.scheme, url.host == source.host, url.port == source.port else { completionHandler(nil); return }
     completionHandler(request)
+  }
+}
+
+
+// Audio ordinals belong to the recording file, not to the transcoded playlist.
+@MainActor
+@objc(NeoRecordingAudio)
+final class NeoRecordingAudio: NSObject {
+  private struct Track: Decodable {
+    let audioIndex: Int
+    let title, language, codecName: String?
+    let isDefault: Bool?
+    var label: String {
+      var parts = ["音声 \(audioIndex + 1)"]
+      for field in [title,language,codecName] {
+        if let value = field?.trimmingCharacters(in:.whitespacesAndNewlines),
+           !value.isEmpty, value.lowercased() != "und", !parts.contains(value) { parts.append(value) }
+      }
+      return parts.joined(separator:" / ")
+    }
+  }
+  private struct Response: Decodable {
+    let items: [Track]
+    let selectedAudioIndex: Int?
+  }
+  private let api: NeoAPI
+  private let endpoint: URL
+  private let user: String
+  private let headers: [String:String]
+  private var saving: Task<Void,Never>?
+  @objc private(set) var labels = [String]()
+  @objc private(set) var preferred = -1
+
+  init(api: NeoAPI, fileID: Int, user: String) {
+    self.api = api
+    endpoint = api.url("/videos/\(fileID)/audioTracks")
+    self.user = (Int(user) ?? 0) > 0 ? user : "master"
+    headers = api.profileHeaders
+    super.init()
+  }
+
+  @objc func load(_ completion: @escaping () -> Void) {
+    Task {
+      defer { completion() }
+      guard let result: Response = try? await api.request(endpoint,user:user,timeout:5,headers:headers) else { return }
+      let tracks = result.items.sorted { $0.audioIndex < $1.audioIndex }
+      guard tracks.count > 1, tracks.map(\.audioIndex) == Array(tracks.indices) else { return }
+      labels = tracks.map(\.label)
+      preferred = result.selectedAudioIndex.flatMap { tracks.indices.contains($0) ? $0 : nil }
+        ?? tracks.firstIndex { $0.isDefault == true } ?? 0
+    }
+  }
+
+  @objc(save:failure:) func save(_ index: Int, failure: @escaping () -> Void) {
+    guard user != "master", labels.indices.contains(index) else { return }
+    let previous = saving
+    saving = Task {
+      await previous?.value
+      do {
+        try await api.requestAcknowledgement(endpoint,method:"PUT",body:["audioIndex":index],user:user,headers:headers)
+      } catch { failure() }
+    }
   }
 }

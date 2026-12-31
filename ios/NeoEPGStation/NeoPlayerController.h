@@ -2,7 +2,7 @@
 #import <TargetConditionals.h>
 
 NS_ASSUME_NONNULL_BEGIN
-@class NeoAnnictPlayback;
+@class NeoAnnictPlayback, NeoRecordingAudio;
 // Objective-C adapter keeps VLCKit's drawable/PiP protocols at the native boundary.
 @interface NeoPlayerController : UIViewController
 @property (nonatomic, copy, nullable) void (^onMinimize)(NSString * _Nullable route, NSInteger recordingID);
@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onNavigate)(NSString *route);
 @property (nonatomic, copy, nullable) void (^onRecording)(NSInteger recordingID);
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *recordingContext;
+@property (nonatomic, strong, nullable) NeoRecordingAudio *recordingAudio;
 @property (nonatomic, strong, nullable) NeoAnnictPlayback *annictTracker;
 @property (nonatomic) double initialPosition;
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *aetherOptions;
@@ -34,6 +35,9 @@ NS_ASSUME_NONNULL_BEGIN
                   username:(NSString *)username password:(NSString *)password
             networkCaching:(NSInteger)networkCaching;
 #if TARGET_OS_SIMULATOR
+- (NSDictionary<NSString *, id> *)audioSmokeState NS_SWIFT_NAME(audioSmokeState());
+- (void)audioSmokeSelect:(NSInteger)index NS_SWIFT_NAME(audioSmokeSelect(_:));
+- (void)audioSmokePause NS_SWIFT_NAME(audioSmokePause());
 - (void)runCommentChoiceProbeWithCompletion:(void (^)(NSDictionary<NSString *, id> *))completion NS_SWIFT_NAME(runCommentChoiceProbe(completion:));
 - (void)runLiveProbeWithCompletion:(void (^)(NSDictionary<NSString *, id> *))completion NS_SWIFT_NAME(runLiveProbe(completion:));
 - (void)runAetherConnectedProbeWithCompletion:(void (^)(NSDictionary<NSString *, id> *))completion NS_SWIFT_NAME(runAetherConnectedProbe(completion:));
