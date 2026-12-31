@@ -1348,7 +1348,9 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self sampleHistory]; [self.history flush];
   self.reloadTime = MAX(0, time); self.reloadPlaying = self.wantsPlayback;
   if (![self isStreaming] && self.recordingAudio) { self.restoreAudio = YES; }
-  self.reloadCompletion = completion;
+  // A retry of the same HLS session still owns the outstanding audio change.
+  // Dropping its completion leaves the selector busy even after playback resumes.
+  if (completion || ![self isStreaming] || self.pendingAudio < 0) { self.reloadCompletion = completion; }
   self.transportSuspended = NO; self.playbackFailed = NO;
   // Prevent a cancelled seek from issuing play/pause to the input being retired.
   self.reloading = YES;
@@ -1907,7 +1909,10 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
   [self armStreamingClockAt:self.tsPositionTarget];
   self.lastObservedTime = [self guardStreamingTime:native];
   if ([self positionNeedsPlaying]) {
-    if (self.reloading || !self.wantsPlayback) { [self pauseTransport]; }
+    // HLS has already verified the replacement clock and picture. When playing,
+    // an extra pause/play round trip can strand VLC waiting for a pause event.
+    BOOL continuingAudio = self.reloading && [self isStreaming] && self.pendingAudio >= 0 && self.wantsPlayback;
+    if ((self.reloading && !continuingAudio) || !self.wantsPlayback) { [self pauseTransport]; }
     else if (!self.videoReloadRecovery) { [self releaseRestoreMute]; }
   }
   self.videoOutputView.hidden = NO;
@@ -1938,7 +1943,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     }
     [self.chrome updateIssue:@"seek" message:nil];
     self.transportRecoveryAttempted = NO;
-    // restoreReloadIfReady has confirmed Paused for every format. Do not rely
+    // Paused reloads already have their pause acknowledgement. Do not rely
     // on a second pause notification when the player is already paused.
     if (!self.videoReloadRecovery) { [self releaseRestoreMute]; }
     [self.player deselectAllTextTracks];
@@ -1957,11 +1962,12 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
 - (void)restoreReloadIfReady {
   VLCMediaPlayerState state = self.transportState;
   if (self.reloading && !self.restoringReload) { return; }
+  BOOL playingAudio = [self isStreaming] && self.pendingAudio >= 0 && self.wantsPlayback &&
+    state == VLCMediaPlayerStatePlaying;
   if ((!self.reloading && !self.reloadTimedOut) || self.tsPositionPending || self.awaitingEndpoint || !self.inputBufferReady || self.buffering ||
-      state != VLCMediaPlayerStatePaused) { return; }
+      (!playingAudio && state != VLCMediaPlayerStatePaused)) { return; }
   // Whole-file inputs must confirm their target seek before reaching here.
-  // Opening also announces Playing before start-paused takes effect. Wait
-  // for that initial pause before applying the user's latest playback intent.
+  // Other reloads still wait for the initial start-paused acknowledgement.
   [NeoPlaybackDiagnostics record:@"input.restoreReady" fields:@{@"targetMs": @(self.reloadTime),
     @"mediaMs": @([self mediaTime]), @"bufferReady": @(self.inputBufferReady), @"wantsPlayback": @(self.wantsPlayback)}];
   // A deadline does not invalidate a healthy input still finishing decoder
@@ -2367,7 +2373,7 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
       [NeoPlaybackDiagnostics record:@"hls.inputStartFailed" fields:@{@"state": @(state), @"targetMs": @(self.reloadTime)}];
       [self waitForStreamingNetwork]; return;
     }
-    if ([self isStreaming] && !self.reloading && !self.playbackFailed &&
+    if ([self isStreaming] && !self.reloading && !self.networkReloadWaiting && !self.playbackFailed &&
         (state == VLCMediaPlayerStateError || (state == VLCMediaPlayerStateStopped && self.lastObservedTime < [self mediaLength]-1500))) {
       int64_t retained = self.networkFlow.holding || self.networkFlow.verifying ? self.flowHoldTime : self.lastObservedTime;
       self.transportRecoveryAttempted = YES;
@@ -4239,7 +4245,8 @@ extern int libvlc_media_player_time_point_interpolate(const NeoNativeTimePoint *
     weakSelf.networkProbePending = NO;
     if (!weakSelf || weakSelf.closing || !weakSelf.networkReloadWaiting || generation != weakSelf.reloadGeneration || !available) { return; }
     [NeoPlaybackDiagnostics record:@"input.networkAvailable" fields:@{@"targetMs": @(weakSelf.reloadTime)}];
-    weakSelf.videoReloadRecovery = YES;
+    // Audio switches restore playback intent themselves, including paused frames.
+    weakSelf.videoReloadRecovery = ![weakSelf isStreaming] || weakSelf.pendingAudio < 0;
     [weakSelf reloadPlaybackAtTime:weakSelf.reloadTime completion:nil];
   };
   if (self.streamingSession) { [self.streamingSession checkAvailability:probe]; }
