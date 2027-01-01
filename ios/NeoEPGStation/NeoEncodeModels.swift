@@ -2,7 +2,10 @@ import Foundation
 
 struct NeoEncodeItem: Decodable {
   let id: Int, mode: String, recorded: NeoRecording
-  let percent: Double?, log: String?, scheduledAt: Double?, scheduledAtLabel: String?
+  var percent: Double?, log: String?
+  let scheduledAt: Double?, scheduledAtLabel: String?
+  var progressKey: String? = nil
+  var logVersion: Int? = nil
 
   func hasSameCardDetails(as other: Self) -> Bool {
     mode == other.mode && scheduledAt == other.scheduledAt && scheduledAtLabel == other.scheduledAtLabel
@@ -20,7 +23,17 @@ struct NeoEncodeRecovery: Decodable {
   }
 }
 struct NeoEncodeInfo: Decodable {
-  let runningItems: [NeoEncodeItem], waitItems: [NeoEncodeItem]
+  var runningItems: [NeoEncodeItem]
+  let waitItems: [NeoEncodeItem]
+
+  @discardableResult mutating func apply(_ update: NeoEncodeProgressUpdate) -> Bool {
+    guard let index = runningItems.firstIndex(where: { $0.id == update.id }),
+          (runningItems[index].logVersion ?? 0) <= update.logVersion else { return false }
+    runningItems[index].percent = update.percent
+    runningItems[index].log = update.log
+    runningItems[index].logVersion = update.logVersion
+    return true
+  }
   var scheduledItems: [NeoEncodeItem] = [], recoveryItems: [NeoEncodeRecovery] = []
   static let empty = NeoEncodeInfo(runningItems: [], waitItems: [])
   var allItems: [NeoEncodeItem] { runningItems + waitItems + scheduledItems }
@@ -135,4 +148,41 @@ extension NeoAPI {
     guard ids.count == expected.count, Set(ids).count == ids.count, Set(ids) == Set(expected) else { throw NeoError("エンコードキューの順番が一致しません。") }
     let _: EncodeAcknowledgement = try await request(url("/encode/order"), method: "PUT", body: ["encodeIds": ids, "expectedEncodeIds": expected], user: user, headers: headers)
   }
+}
+
+
+struct NeoEncodeDetail: Decodable {
+  let id: Int, status: String, mode: String?, encoder: String?, recordedId: Int?, title: String?, channelId: Int?
+  let startAt: Double?, endAt: Double?, createdAt: Double, startedAt: Double?, scheduledAt: Double?, finishedAt: Double?
+  var percent: Double?
+  let message: String?, sourceName: String?, sourceType: String?, sourceSize: Int?, outputName: String?
+  let parentDir: String?, directory: String?, isSaveSameDirectory: Bool?, removeOriginal: Bool?, updateThumbnail: Bool?
+  var finished: Bool { ["completed","failed","canceled"].contains(status) }
+}
+
+struct NeoEncodeProfile: Decodable {
+  struct Setting: Decodable { let label, value: String }
+  let mode: String?, encoder: String?, format: String?, profileName: String?, options: String?
+  let settings: [Setting]?, warning: String?
+}
+
+struct NeoEncodeLogs: Decodable {
+  struct Line: Decodable { let id: Int, text: String, level: String }
+  let version: Int, reset: Bool, truncated: Bool, lines: [Line], warning: String?
+
+  func merging(_ update: Self, firstLineId: Int? = nil) -> Self {
+    if update.reset { return update }
+    var combined = lines.filter { $0.id >= (firstLineId ?? Int.min) }
+    var offsets = Dictionary(combined.enumerated().map { ($1.id,$0) }, uniquingKeysWith: { _, new in new })
+    for line in update.lines {
+      if let index = offsets[line.id] { combined[index] = line }
+      else { offsets[line.id] = combined.count; combined.append(line) }
+    }
+    return Self(version:update.version,reset:false,truncated:update.truncated,
+                lines:Array(combined.suffix(1000)),warning:update.warning)
+  }
+}
+
+struct NeoEncodeProgressUpdate: Decodable {
+  let id: Int, percent: Double?, log: String?, logVersion: Int, since: Int?, firstLineId: Int?, logs: NeoEncodeLogs?
 }

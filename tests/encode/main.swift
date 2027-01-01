@@ -71,8 +71,79 @@ private final class NeoEncodeSocketFixture: URLProtocol {
     let api = NeoAPI(base: URL(string:"https://encode-tests.invalid")!, session: URLSession(configuration:config))
     api.activate(user:"17",headers:["X-Viewer-Profile-Id":"8","X-Viewer-Session":"encode-fixture"]); return api
   }
+  static func checkDetailsAndLogs(count: inout Int) throws {
+    let decoder = JSONDecoder()
+    let detail = try decoder.decode(NeoEncodeDetail.self, from: Data(#"{"id":41,"status":"finishing","createdAt":1700000000000,"sourceSize":5000000000,"isSaveSameDirectory":false,"removeOriginal":true}"#.utf8))
+    check("detail keeps large sizes and optional flags", detail.id == 41 && detail.sourceSize == 5000000000 && detail.isSaveSameDirectory == false && detail.removeOriginal == true && detail.finishedAt == nil, count:&count)
+    check("finishing still requires updates", detail.status == "finishing" && !detail.finished, count:&count)
+    for status in ["completed", "failed", "canceled"] {
+      let terminal = try decoder.decode(NeoEncodeDetail.self, from: Data(#"{"id":41,"status":"\#(status)","createdAt":1}"#.utf8))
+      check("\(status) ends detail updates", terminal.finished, count:&count)
+    }
+    let profile = try decoder.decode(NeoEncodeProfile.self, from: Data(#"{"profileName":"test","settings":[{"label":"Quality","value":"20"}],"warning":"partial"}"#.utf8))
+    check("profile retains settings and warning without options", profile.profileName == "test" && profile.settings?.first?.label == "Quality" && profile.settings?.first?.value == "20" && profile.warning == "partial" && profile.options == nil, count:&count)
+
+    func snapshot(_ ids: ClosedRange<Int>) throws -> NeoEncodeLogs {
+      let lines = ids.map { #"{"id":\#($0),"text":"old","level":"info"}"# }.joined(separator:",")
+      return try decoder.decode(NeoEncodeLogs.self, from: Data(#"{"version":3,"reset":true,"truncated":false,"lines":[\#(lines)]}"#.utf8))
+    }
+    let previous = try snapshot(1...3)
+    let delta = try decoder.decode(NeoEncodeLogs.self, from: Data(#"{"version":4,"reset":false,"truncated":true,"lines":[{"id":3,"text":"new","level":"warning"},{"id":4,"text":"last","level":"error"}],"warning":"limited"}"#.utf8))
+    let merged = previous.merging(delta)
+    check("log delta replaces duplicates in place and appends new lines", merged.lines.map(\.id) == [1,2,3,4] && merged.lines.map(\.text) == ["old","old","new","last"] && merged.lines.last?.level == "error", count:&count)
+    check("merged logs take metadata from the update", merged.version == 4 && !merged.reset && merged.truncated && merged.warning == "limited", count:&count)
+    check("firstLineId retains the boundary and prunes older lines", previous.merging(delta,firstLineId:2).lines.map(\.id) == [2,3,4], count:&count)
+    check("reset replaces the full history", merged.merging(previous).lines.map(\.text) == ["old","old","old"], count:&count)
+    let full = try snapshot(1...1000)
+    let tail = try decoder.decode(NeoEncodeLogs.self, from: Data(#"{"version":4,"reset":false,"truncated":false,"lines":[{"id":1001,"text":"tail","level":"info"}]}"#.utf8))
+    check("incremental logs retain only the latest 1000 lines", full.merging(tail).lines.map(\.id) == Array(2...1001), count:&count)
+  }
+
+  static func checkProgress(count: inout Int) throws {
+    let recorded = #"{"id":1,"name":"fixture","startAt":0,"endAt":1,"isRecording":false,"videoFiles":[]}"#
+    let queue = #"""
+    {"runningItems":[
+      {"id":41,"mode":"x","recorded":\#(recorded),"progressKey":"one","logVersion":3},
+      {"id":42,"mode":"y","recorded":\#(recorded),"progressKey":"two"},
+      {"id":43,"mode":"z","recorded":\#(recorded)}],
+     "waitItems":[{"id":44,"mode":"x","recorded":\#(recorded)}]}
+    """#
+    var info = try JSONDecoder().decode(NeoEncodeInfo.self, from: Data(queue.utf8))
+    func watches(_ id: Int?, _ since: Int?) throws -> [[String:Any]] {
+      let packet = NeoEncodeSocketProtocol.watch(info.runningItems, logID:id, since:since)
+      guard packet.hasPrefix("42"),
+            let event = try JSONSerialization.jsonObject(with:Data(packet.dropFirst(2).utf8)) as? [Any],
+            event.count == 2, event[0] as? String == "watchEncode",
+            let rows = event[1] as? [[String:Any]] else { fatalError("Invalid watchEncode event") }
+      return rows
+    }
+    let closed = try watches(nil,nil)
+    check("watchEncode skips unkeyed jobs and omits since for closed logs", closed.compactMap { $0["id"] as? Int } == [41,42] && closed.compactMap { $0["key"] as? String } == ["one","two"] && closed.allSatisfy { $0["since"] == nil }, count:&count)
+    let open = try watches(42,0)
+    check("only the open log subscribes from its cursor including zero", open.count == 2 && open[0]["since"] == nil && open[1]["id"] as? Int == 42 && open[1]["since"] as? Int == 0, count:&count)
+    let loading = try watches(41,nil)
+    check("an open log awaiting its snapshot omits since", loading.count == 2 && loading.allSatisfy { $0["since"] == nil }, count:&count)
+
+    let packet = #"42["updateEncode",{"id":41,"percent":0.625,"log":"active","logVersion":4,"since":3,"firstLineId":2,"logs":{"version":4,"reset":false,"truncated":false,"lines":[{"id":4,"text":"active","level":"info"}]}}]"#
+    guard let update = NeoEncodeSocketProtocol.progress(packet) else { fatalError("Missing updateEncode payload") }
+    check("progress event decodes delta and cursor", update.since == 3 && update.firstLineId == 2 && update.logs?.lines.first?.text == "active", count:&count)
+    check("progress updates only the matching running item", info.apply(update) && info.runningItems[0].percent == 0.625 && info.runningItems[0].log == "active" && info.runningItems[0].logVersion == 4 && info.runningItems[0].progressKey == "one" && info.runningItems[1].percent == nil, count:&count)
+    func progress(_ id: Int, version: Int) throws -> NeoEncodeProgressUpdate {
+      try JSONDecoder().decode(NeoEncodeProgressUpdate.self, from: Data(#"{"id":\#(id),"logVersion":\#(version),"percent":0.7}"#.utf8))
+    }
+    let stale = try progress(41,version:3), waiting = try progress(44,version:5), unknown = try progress(99,version:5)
+    check("older log versions cannot overwrite progress even with a higher percent", !info.apply(stale) && info.runningItems[0].percent == 0.625 && info.runningItems[0].logVersion == 4, count:&count)
+    check("waiting and unknown jobs ignore progress", !info.apply(waiting) && !info.apply(unknown) && info.waitItems[0].percent == nil, count:&count)
+    let same = try progress(41,version:4)
+    check("same log version allows percent changes and clears missing log", info.apply(same) && info.runningItems[0].percent == 0.7 && info.runningItems[0].log == nil, count:&count)
+    let invalid = [#"42["updateEncode"]"#, #"42["updateEncode",{"id":41}]"#, #"42["updateStatus",{"id":41,"logVersion":4}]"#, "42broken"]
+    check("invalidation, unrelated and malformed events are not progress", invalid.allSatisfy { NeoEncodeSocketProtocol.progress($0) == nil }, count:&count)
+  }
+
   static func run() async throws {
     var count = 0
+    try checkDetailsAndLogs(count:&count)
+    try checkProgress(count:&count)
     check("single encode message matches Web without a count", NeoEncodePlan.successMessage(bulk:false,count:1) == "エンコードキューに追加しました。",count:&count)
     check("bulk encode message includes the total successful count", NeoEncodePlan.successMessage(bulk:true,count:3) == "3 件をエンコードキューに追加しました。",count:&count)
     var settings = NeoAddEncodeSettings(mode:"h264",parentDir:"D:\\encoded",sameDirectory:false,removeOriginal:true,updateThumbnail:false)

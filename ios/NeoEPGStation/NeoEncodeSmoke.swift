@@ -10,22 +10,24 @@ private final class NeoEncodeUIProtocol: URLProtocol {
   private static var failRecordedIDs = Set<Int>(), failCancelIDs = Set<Int>(), failOrder = false
   private static var postDelay: TimeInterval = 0, encodeGetDelay: TimeInterval = 0
   private static var socketEvents: [String] = []
+  private static var watches: [[String:Any]] = []
   private var cancelled = false
   private let cancellationLock = NSLock()
 
   override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "encode-ui.invalid" }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func stopLoading() { cancellationLock.lock(); cancelled=true; cancellationLock.unlock() }
-  private static func body(_ request: URLRequest) -> [String:Any] {
+  private static func bodyData(_ request: URLRequest) -> Data? {
     var data = request.httpBody
     if data == nil, let stream = request.httpBodyStream {
       stream.open(); defer { stream.close() }; var collected = Data(), buffer = [UInt8](repeating: 0, count: 4096)
       while true { let n = stream.read(&buffer, maxLength: buffer.count); if n <= 0 { break }; collected.append(buffer, count: n) }; data = collected
     }
-    return data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String:Any] } ?? [:]
+    return data
   }
   override func startLoading() {
-    let requestBody = Self.body(request), path = request.url!.path, method = request.httpMethod ?? "GET", key = method + " " + path
+    let raw = Self.bodyData(request), path = request.url!.path, method = request.httpMethod ?? "GET", key = method + " " + path
+    let requestBody = raw.flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] } ?? [:]
     Self.lock.lock()
     Self.calls[key, default:0] += 1
     if method != "GET" { Self.mutations.append(key) }
@@ -35,8 +37,17 @@ private final class NeoEncodeUIProtocol: URLProtocol {
     if path == "/socket.io" || path == "/socket.io/" {
       let sid = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "sid" }?.value
       let text: String
-      if method == "POST" { text = "ok" }
-      else if sid == nil { text = "0{\"sid\":\"fixture\",\"pingInterval\":25000,\"pingTimeout\":20000}"; Self.socketEvents = ["40{\"sid\":\"fixture\"}"] }
+      if method == "POST" {
+        if sid == "fixture", let raw {
+          for packet in String(decoding:raw,as:UTF8.self).components(separatedBy:"\u{1e}") where packet.hasPrefix("42") {
+            guard let event = try? JSONSerialization.jsonObject(with:Data(packet.dropFirst(2).utf8)) as? [Any],
+              event.count == 2, event[0] as? String == "watchEncode" else { continue }
+            Self.watches = event[1] as? [[String:Any]] ?? []
+          }
+        }
+        text = "ok"
+      }
+      else if sid == nil { text = "0{\"sid\":\"fixture\",\"pingInterval\":25000,\"pingTimeout\":20000}"; Self.socketEvents = ["40{\"sid\":\"fixture\"}"]; Self.watches = [] }
       else { text = Self.socketEvents.isEmpty ? "6" : Self.socketEvents.removeFirst() }
       Self.lock.unlock()
       let response = HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:"HTTP/1.1",headerFields:["Content-Type":"text/plain"])!
@@ -51,6 +62,16 @@ private final class NeoEncodeUIProtocol: URLProtocol {
     else if path == "/api/users" { value = ["users":[["id":7,"name":"Fixture user"],["id":8,"name":"Other user"]]] }
     else if path == "/api/recorded" { value = ["records":Self.records,"total":Self.records.count] }
     else if path == "/api/encode", method == "GET" { value = ["runningItems":Self.running,"waitItems":Self.waiting,"scheduledItems":Self.scheduled,"recoveryItems":Self.recovery] }
+    else if path == "/api/encode/8101", method == "GET" {
+      value = ["id":8101,"status":"running","createdAt":1791023400000,"mode":"AV1-TEST-24",
+               "recordedId":7101,"channelId":1,"sourceName":"fixture-source.ts"]
+    } else if path == "/api/encode/8101/profile", method == "GET" {
+      value = ["mode":"AV1-TEST-24","encoder":"ffmpeg","options":"-crf 24"]
+    } else if path == "/api/encode/8101/logs", method == "GET" {
+      let lines: [[String:Any]] = [["id":1,"text":"expired","level":"info"],["id":2,"text":"retained","level":"info"],
+                                   ["id":3,"text":"draft","level":"info"]]
+      value = ["version":3,"reset":true,"truncated":false,"lines":lines]
+    }
     else if path == "/api/encode", method == "POST" {
       if let id = requestBody["recordedId"] as? Int, Self.failRecordedIDs.contains(id) { Self.failRecordedIDs.remove(id); status = 503; value = ["message":"fixture queue failure"] }
       else { let id = 5000 + Self.calls[key,default:1]; Self.waiting.append(["id":id,"mode":requestBody["mode"] ?? "h264","recorded":Self.records.first { ($0["id"] as? Int) == (requestBody["recordedId"] as? Int) } ?? Self.records[0]]); value = ["encodeId":id] }
@@ -93,6 +114,22 @@ private final class NeoEncodeUIProtocol: URLProtocol {
   static func delayNextEncodeGet(_ value:TimeInterval) { lock.lock(); encodeGetDelay=value; lock.unlock() }
   static func enqueueStatusUpdate() { lock.lock(); socketEvents.append("42[\"updateStatus\"]"); lock.unlock() }
   static func requestCounts() -> [String:Int] { lock.lock(); defer { lock.unlock() }; return calls }
+  static func watching(since: Int?) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    guard watches.count == 1, let item = watches.first, item["id"] as? Int == 8101,
+      item["key"] as? String == "fixture-run" else { return false }
+    if let since { return item["since"] as? Int == since }
+    return item["since"] == nil
+  }
+  static func pushLogDelta() {
+    lock.lock(); defer { lock.unlock() }
+    let lines: [[String:Any]] = [["id":3,"text":"revised","level":"info"],["id":5,"text":"appended","level":"error"]]
+    let logs: [String:Any] = ["version":5,"reset":false,"truncated":true,"lines":lines]
+    let update: [String:Any] = ["id":8101,"percent":0.85,"log":"appended","logVersion":5,"since":3,"firstLineId":2,"logs":logs]
+    if let data = try? JSONSerialization.data(withJSONObject:["updateEncode",update] as [Any]) {
+      socketEvents.append("42" + String(decoding:data,as:UTF8.self))
+    }
+  }
   static func progress(_ percent: Double, log: String? = nil) {
     lock.lock(); defer { lock.unlock() }
     if !running.isEmpty {
@@ -115,7 +152,8 @@ private final class NeoEncodeUIProtocol: URLProtocol {
   private static func queueItem(_ id:Int,_ recorded:Int,_ mode:String = "h264",percent:Double? = nil) -> [String:Any] {
     var value:[String:Any] = ["id":id,"mode":mode,"recorded":record(recorded)]
     if mode == "later" { value["scheduledAt"] = 1791025200000.0; value["scheduledAtLabel"] = "開始予約: 12:00" }
-    if let percent { value["percent"] = percent }; return value
+    if let percent { value["percent"] = percent; value["progressKey"] = "fixture-run"; value["logVersion"] = 3 }
+    return value
   }
   private static func wait(_ condition:() -> Bool, attempts:Int = 100) async -> Bool {
     for _ in 0..<attempts { if condition() { return true }; try? await Task.sleep(nanoseconds:20_000_000) }; return condition()
@@ -128,6 +166,60 @@ private final class NeoEncodeUIProtocol: URLProtocol {
     let surface: UIView = shell.view.window ?? shell.view
     guard let data = surface.asImage().pngData() else { return }
     try? data.write(to:NeoPiPSmoke.directory.appendingPathComponent("encode-\(name).png"))
+  }
+  private static func detailChecks(_ page: NeoEncodePage?, shell: NeoShell) async -> [String:Bool] {
+    var checks: [String:Bool] = [:]
+    guard let page else { return ["encodeDetailPageAvailable":false] }
+    func controls() -> [UIView] {
+      guard let detail = page.smokeDetailView, detail.window != nil else { return [] }
+      detail.layoutIfNeeded()
+      return views(detail).filter { !$0.isHidden }
+    }
+    func labels() -> [String] { controls().compactMap { ($0 as? UILabel)?.text } }
+    func logLines() -> [String] {
+      guard let console = controls().first(where: { $0.accessibilityIdentifier == "encode.detail.lines" }) else { return [] }
+      return views(console).compactMap { $0 as? UILabel }.filter { !$0.isHidden }
+        .sorted { $0.frame.minY < $1.frame.minY }.compactMap(\.text)
+    }
+    checks["encodeWatchesOnlyRunningJobWithProgressKey"] = await wait {
+      page.smokeReadIdle && NeoEncodeUIProtocol.watching(since:nil)
+    }
+    page.smokeOpenDetail(8101)
+    checks["encodeDetailBasicInfoAndThreeTabs"] = await wait {
+      let identifiers = Set(controls().compactMap(\.accessibilityIdentifier))
+      return (0...2).allSatisfy { identifiers.contains("encode.detail.tab.\($0)") }
+        && labels().contains("fixture-source.ts") && NeoEncodeUIProtocol.count("GET /api/encode/8101") > 0
+    }
+    screenshot(shell,"basic")
+    page.smokeDetailAction("tab:1")
+    checks["encodeDetailShowsFetchedPreset"] = await wait {
+      NeoEncodeUIProtocol.count("GET /api/encode/8101/profile") > 0 && labels().contains("-crf 24")
+    }
+    screenshot(shell,"profile")
+    page.smokeDetailAction("tab:2")
+    let logsRequest = "GET /api/encode/8101/logs"
+    let subscribed = await wait {
+      NeoEncodeUIProtocol.count(logsRequest) == 1 && NeoEncodeUIProtocol.watching(since:3)
+        && logLines() == ["expired","retained","draft"]
+    }
+    checks["encodeDetailWatchesFromLogSnapshot"] = subscribed
+    let reads = NeoEncodeUIProtocol.count("GET /api/encode")
+    if subscribed { NeoEncodeUIProtocol.pushLogDelta() }
+    checks["encodeSocketDeltaUpdatesProgressAndMergesConsole"] = await wait {
+      let lines = logLines()
+      return page.smokeInfo.runningItems.first?.percent == 0.85 && page.smokeCards.first?.smokeLog == "appended"
+        && lines == ["retained","revised","appended"]
+    }
+    screenshot(shell,"logs")
+    let stillWatchingLogs = NeoEncodeUIProtocol.watching(since:3) || NeoEncodeUIProtocol.watching(since:5)
+    page.smokeDetailAction("close")
+    let closed = await wait {
+      page.smokeDetailView == nil && NeoEncodeUIProtocol.watching(since:nil)
+    }
+    checks["encodeDetailCloseDropsLogCursorAndKeepsProgress"] = stillWatchingLogs && closed
+    checks["encodeDeltaAvoidsListAndLogRefetch"] = subscribed && NeoEncodeUIProtocol.count("GET /api/encode") == reads
+      && NeoEncodeUIProtocol.count(logsRequest) == 1
+    return checks
   }
   static func run(shell:NeoShell) async -> [String:Bool] {
     var checks:[String:Bool] = [:]
@@ -344,6 +436,7 @@ private final class NeoEncodeUIProtocol: URLProtocol {
     checks["foregroundRestartsSharedMarquee"] = UIAccessibility.isReduceMotionEnabled || moving?.smokeTitle.scrolling == true
     page?.view.layoutIfNeeded(); checks["queueHeaderLabelsFit"] = page?.smokeHeaderLabelsFit == true
     shell.view.layoutIfNeeded(); screenshot(shell,"queue")
+    checks.merge(await detailChecks(page,shell:shell),uniquingKeysWith:{ _,new in new })
     if let page { page.smokeBeginOrder(); page.smokeMove(8103,to:0); page.smokeSaveOrder() }
     checks["queueReorderUsesExpectedPermutation"] = await wait { NeoEncodeUIProtocol.count("PUT /api/encode/order") == 1 && NeoEncodeUIProtocol.orderedIDs() == [8103,8102] }
     _ = await wait { page?.smokeBusy == false && page?.smokeInfo.waitItems.map(\.id) == [8103,8102] }

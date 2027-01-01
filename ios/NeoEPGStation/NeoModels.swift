@@ -920,7 +920,7 @@ final class NeoAPI {
   private func response(_ url: URL, method: String = "GET", body: [String: Any]? = nil,
     user: String? = nil, timeout: Double = 20, headers: [String: String]? = nil) async throws -> Data {
     var request = URLRequest(url: url); request.timeoutInterval = timeout; request.httpMethod = method
-    if url.path.contains("/annict") || url.path.contains("/subtitles") || url.path.hasSuffix("/info") || url.path.hasSuffix("/audioTracks") { request.cachePolicy = .reloadIgnoringLocalCacheData }
+    if url.path.contains("/annict") || url.path.contains("/subtitles") || url.path.hasSuffix("/info") || url.path.hasSuffix("/audioTracks") || url.pathComponents.contains("encode") { request.cachePolicy = .reloadIgnoringLocalCacheData }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     let identity = identitySnapshot()
     request.setValue(user ?? identity.0, forHTTPHeaderField: "X-EPGStation-User-Id")

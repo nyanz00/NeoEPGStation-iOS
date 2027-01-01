@@ -20,6 +20,8 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
   private var needsReload = false, renderedRows: [[Int]] = [], channelError = false
   private var didFinishInitialRead = false
   private var channelAttempt = UUID()
+  private var inspection: NeoEncodeInspection?
+  private var pending: [Int:(key:String?, update:NeoEncodeProgressUpdate)] = [:]
   private var socketConnected = false
   private var revision: Int?, requestID = UUID(), visible = false
   private var mutationID = UUID(), headerState: HeaderState?, layoutWidth: CGFloat = 0
@@ -41,10 +43,10 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
     }
     observers.append(NotificationCenter.default.addObserver(forName:.neoAccountChanged,object:nil,queue:.main) { [weak self] _ in self?.accountChanged() })
     observers.append(NotificationCenter.default.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in
-      guard let self, self.visible else { return }; self.reload(); self.startUpdates(); self.loadChannels()
+      guard let self, self.visible else { return }; self.reload(); self.startUpdates(); self.loadChannels(); self.inspection?.resume()
     })
     observers.append(NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,object:nil,queue:.main) { [weak self] _ in
-      self?.stopUpdates()
+      self?.inspection?.suspend(); self?.stopUpdates()
     })
     updateHeader()
   }
@@ -61,7 +63,7 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
     startUpdates(); loadChannels()
   }
   override func viewDidDisappear(_ animated: Bool) {
-    super.viewDidDisappear(animated); visible = false; stopUpdates(); task?.cancel(); task = nil
+    super.viewDidDisappear(animated); visible = false; stopUpdates(); closeDetail(); task?.cancel(); task = nil
     channelAttempt = UUID(); channelTask?.cancel(); channelTask = nil
   }
   private func startUpdates() {
@@ -71,8 +73,48 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
       var config = shell?.serverConfig
       if config == nil { config = try? await api.configuration() }
       guard !Task.isCancelled, visible, shell?.api === api else { return }
-      updates.start(api:api,port:config?.socketIOPort,connectionChanged:{ [weak self] in self?.socketConnected = $0 }) { [weak self] in self?.reload() }
+      updates.start(api:api,port:config?.socketIOPort,connectionChanged:{ [weak self] connected in
+        guard let self else { return }
+        socketConnected = connected
+        if connected { syncWatch(); inspection?.refresh() }
+      },progress:{ [weak self] in self?.receive($0) }) { [weak self] in self?.reload() }
     }
+  }
+  private func syncWatch() {
+    guard visible, socketConnected, let api = shell?.api, api.accountReady, api.identityRevision == revision else { return }
+    updates.watch(latestInfo.runningItems,logID:inspection?.id,since:inspection?.since)
+  }
+  private func receive(_ update: NeoEncodeProgressUpdate) {
+    guard visible, socketConnected, let api = shell?.api, api.accountReady, api.identityRevision == revision,
+          latestInfo.apply(update), let item = latestInfo.runningItems.first(where: { $0.id == update.id }) else { return }
+    if task != nil { pending[item.id] = (item.progressKey,update) }
+    inspection?.receive(update,item:item)
+    guard info.apply(update), let section = groups.firstIndex(of:.running),
+          let row = info.runningItems.firstIndex(where: { $0.id == item.id }) else { return }
+    let cell = table.cellForRow(at:IndexPath(row:row,section:section)) as? NeoEncodeCard
+    cell?.updateProgressAndLog(item)
+  }
+  func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+    tableView.deselectRow(at:indexPath,animated:false)
+    let group = groups[indexPath.section]
+    openDetail(group == .recovery ? info.recoveryItems[indexPath.row].id : items(group)[indexPath.row].id)
+  }
+  private func openDetail(_ id: Int) {
+    guard visible, !editingSelection, !reordering, mutation == nil, presentedViewController == nil, inspection == nil,
+          let shell, let api = shell.api, api.accountReady, api.identityRevision == revision, let window = view.window else { return }
+    let recording = info.allItems.first { $0.id == id }?.recorded ?? info.recoveryItems.first { $0.id == id }?.recorded
+    let overlay = NeoEncodeInspection(id:id,recording:recording,shell:shell,api:api)
+    inspection = overlay
+    overlay.onClose = { [weak self] in self?.closeDetail() }
+    overlay.onWatchChanged = { [weak self] in self?.syncWatch() }
+    overlay.view.frame = window.bounds; overlay.view.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+    window.addSubview(overlay.view)
+    overlay.queueChanged(latestInfo); overlay.resume()
+  }
+  private func closeDetail() {
+    guard let inspection else { return }
+    inspection.suspend(); inspection.view.removeFromSuperview()
+    self.inspection = nil; syncWatch()
   }
   private func stopUpdates() {
     scrollUpdate.cancel()
@@ -86,7 +128,7 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
       do {
         let channels = try await api.channels(); try Task.checkCancellation()
         guard shell?.api === api else { return }
-        shell?.cacheChannels(channels)
+        shell?.cacheChannels(channels); inspection?.render()
         channelError = false; render(inPlace:true)
       } catch {
         guard !Task.isCancelled, shell?.api === api else { return }; channelError = true; render(inPlace:true)
@@ -96,17 +138,17 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
   private func accountChanged() {
     guard let api = shell?.api else { return }
     guard revision != api.identityRevision else { if visible { reload() }; return }
-    scrollUpdate.cancel(); latestInfo = .empty
+    stopUpdates(); closeDetail(); latestInfo = .empty
     requestID = UUID(); mutationID = UUID(); task?.cancel(); task = nil; mutation?.cancel(); mutation = nil
     confirm?.dismiss(animated:false); confirm = nil; info = .empty; selected = []; reordering = false; editingSelection = false
     didFinishInitialRead = false; message.text = nil; spinner.stopAnimating()
-    revision = api.identityRevision; render(); if visible { reload() }
+    revision = api.identityRevision; render(); if visible { reload(); startUpdates() }
   }
   func reload() {
     guard UIApplication.shared.applicationState != .background,
       let api = shell?.api, api.accountReady else { refresh.endRefreshing(); return }
     guard task == nil, mutation == nil else { needsReload = true; return }
-    needsReload = false
+    needsReload = false; pending.removeAll()
     let user = api.viewer, headers = api.profileHeaders, capturedRevision = api.identityRevision, halfWidth = api.isHalfWidthDisplayed
     revision = capturedRevision; let attempt = UUID(); requestID = attempt
     if !didFinishInitialRead { spinner.startAnimating() }
@@ -118,13 +160,21 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
         if needsReload && visible { reload() }
       } }
       do {
-        let value = try await api.encodes(user:user,headers:headers); try Task.checkCancellation()
+        var value = try await api.encodes(user:user,headers:headers); try Task.checkCancellation()
         guard UIApplication.shared.applicationState != .background,
           shell?.api === api, api.identityRevision == capturedRevision, api.profileHeaders == headers,
           api.isHalfWidthDisplayed == halfWidth, requestID == attempt else { return }
         didFinishInitialRead = true
         let old = Set(latestInfo.allItems.map { $0.recorded.id }), new = Set(value.allItems.map { $0.recorded.id })
+        // A GET can finish after a newer push. Never replay across a different run.
+        for (id, packet) in pending {
+          if let row = value.runningItems.first(where: { $0.id == id }), row.progressKey == packet.key {
+            value.apply(packet.update)
+          }
+        }
+        pending.removeAll()
         latestInfo = value
+        inspection?.queueChanged(value); syncWatch()
         for id in old.symmetricDifference(new) { api.recordingChanged(id) }
         if info.hasSameRows(as: value) {
           scrollUpdate.cancel()
@@ -132,7 +182,7 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
         } else if scrollUpdate.submit(in: table, { [weak self, weak api] in
           guard let self, let api, visible, shell?.api === api, api.identityRevision == capturedRevision,
             api.accountReady, api.profileHeaders == headers, api.isHalfWidthDisplayed == halfWidth else { return }
-          applyQueue(value)
+          applyQueue(latestInfo)
         }) {
           // Keep displaying updates for jobs that are still running while
           // the table continues to use the current section and row counts.
@@ -378,6 +428,17 @@ final class NeoEncodePage: NeoPage, UITableViewDataSource, UITableViewDelegate, 
       let id = coordinator.items.first?.dragItem.localObject as? Int else { return }; move(id,to:min(orderedIDs.count-1,path.row))
   }
 #if targetEnvironment(simulator)
+  func smokeOpenDetail(_ id: Int) { openDetail(id) }
+  var smokeDetailView: NeoEncodeDetailView? { inspection?.view }
+  func smokeDetailAction(_ action: String) {
+    let identifier = "encode.detail." + action.replacingOccurrences(of:":",with:".")
+    func find(_ node: UIView) -> UIButton? {
+      if node.accessibilityIdentifier == identifier { return node as? UIButton }
+      for child in node.subviews { if let button = find(child) { return button } }
+      return nil
+    }
+    if let view = smokeDetailView { find(view)?.sendActions(for:.touchUpInside) }
+  }
   func smokeSetScrolling(_ value: Bool) { scrollUpdate.smokeScrolling = value }
   func smokeRecoveryControlsEnabled(_ id: Int, reveal: Bool = false) -> Bool {
     guard let section = groups.firstIndex(of: .recovery),
