@@ -9,7 +9,13 @@ private final class NeoEncodeUIProtocol: URLProtocol {
   private static var calls: [String:Int] = [:], bodies: [String:[[String:Any]]] = [:], mutations: [String] = []
   private static var failRecordedIDs = Set<Int>(), failCancelIDs = Set<Int>(), failOrder = false
   private static var postDelay: TimeInterval = 0, encodeGetDelay: TimeInterval = 0
-  private static var socketEvents: [String] = []
+  // The shell and the encode page connect independently. Each namespace
+  // handshake and every subsequent poll belongs to just one Engine.IO session.
+  private static var socketEvents: [String:[String]] = [:]
+  private static var subscriber: String?
+  private static func broadcast(_ packet: String) {
+    for sid in Array(socketEvents.keys) { socketEvents[sid]?.append(packet) }
+  }
   private static var watches: [[String:Any]] = []
   private var cancelled = false
   private let cancellationLock = NSLock()
@@ -38,17 +44,29 @@ private final class NeoEncodeUIProtocol: URLProtocol {
       let sid = URLComponents(url:request.url!,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "sid" }?.value
       let text: String
       if method == "POST" {
-        if sid == "fixture", let raw {
+        if let sid, let raw, Self.socketEvents[sid] != nil {
+          if raw == Data("1".utf8) {
+            Self.socketEvents.removeValue(forKey:sid)
+            if Self.subscriber == sid { Self.subscriber = nil; Self.watches = [] }
+          }
           for packet in String(decoding:raw,as:UTF8.self).components(separatedBy:"\u{1e}") where packet.hasPrefix("42") {
             guard let event = try? JSONSerialization.jsonObject(with:Data(packet.dropFirst(2).utf8)) as? [Any],
               event.count == 2, event[0] as? String == "watchEncode" else { continue }
+            Self.subscriber = sid
             Self.watches = event[1] as? [[String:Any]] ?? []
           }
         }
         text = "ok"
       }
-      else if sid == nil { text = "0{\"sid\":\"fixture\",\"pingInterval\":25000,\"pingTimeout\":20000}"; Self.socketEvents = ["40{\"sid\":\"fixture\"}"]; Self.watches = [] }
-      else { text = Self.socketEvents.isEmpty ? "6" : Self.socketEvents.removeFirst() }
+      else if let sid {
+        if let first = Self.socketEvents[sid]?.first {
+          text = first; Self.socketEvents[sid]?.removeFirst()
+        } else { text = Self.socketEvents[sid] == nil ? "1" : "6" }
+      } else {
+        let session = UUID().uuidString
+        text = "0{\"sid\":\"\(session)\",\"pingInterval\":25000,\"pingTimeout\":20000}"
+        Self.socketEvents[session] = ["40{\"sid\":\"\(session)\"}"]
+      }
       Self.lock.unlock()
       let response = HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:"HTTP/1.1",headerFields:["Content-Type":"text/plain"])!
       DispatchQueue.global().asyncAfter(deadline:.now()+0.1) { [self] in
@@ -112,7 +130,7 @@ private final class NeoEncodeUIProtocol: URLProtocol {
   static func makeNextOrderConflict() { lock.lock(); failOrder=true; lock.unlock() }
   static func delayNextPost(_ value:TimeInterval) { lock.lock(); postDelay=value; lock.unlock() }
   static func delayNextEncodeGet(_ value:TimeInterval) { lock.lock(); encodeGetDelay=value; lock.unlock() }
-  static func enqueueStatusUpdate() { lock.lock(); socketEvents.append("42[\"updateStatus\"]"); lock.unlock() }
+  static func enqueueStatusUpdate() { lock.lock(); broadcast("42[\"updateStatus\"]"); lock.unlock() }
   static func requestCounts() -> [String:Int] { lock.lock(); defer { lock.unlock() }; return calls }
   static func watching(since: Int?) -> Bool {
     lock.lock(); defer { lock.unlock() }
@@ -127,7 +145,7 @@ private final class NeoEncodeUIProtocol: URLProtocol {
     let logs: [String:Any] = ["version":5,"reset":false,"truncated":true,"lines":lines]
     let update: [String:Any] = ["id":8101,"percent":0.85,"log":"appended","logVersion":5,"since":3,"firstLineId":2,"logs":logs]
     if let data = try? JSONSerialization.data(withJSONObject:["updateEncode",update] as [Any]) {
-      socketEvents.append("42" + String(decoding:data,as:UTF8.self))
+      if let subscriber { socketEvents[subscriber]?.append("42" + String(decoding:data,as:UTF8.self)) }
     }
   }
   static func progress(_ percent: Double, log: String? = nil) {
@@ -136,12 +154,12 @@ private final class NeoEncodeUIProtocol: URLProtocol {
       running[0]["percent"] = percent
       running[0]["log"] = log
     }
-    socketEvents.append("42[\"updateEncode\"]")
+    broadcast("42[\"updateEncode\"]")
   }
   static func replaceWaiting(_ items: [[String: Any]]) {
     lock.lock(); defer { lock.unlock() }
     waiting = items
-    socketEvents.append("42[\"updateStatus\"]")
+    broadcast("42[\"updateStatus\"]")
   }
 }
 
